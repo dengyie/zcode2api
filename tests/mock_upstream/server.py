@@ -265,6 +265,9 @@ def build_app() -> FastAPI:
         if scenario == "risk_control_3012":
             # 2026-09-05 实测形态：HTTP 405 承载 {"code":3012,"msg":"...unusual activity..."}
             return 405, {"code": 3012, "msg": "request has been blocked due to unusual activity."}, {}
+        if scenario == "account_suspended_3012":
+            # 2026-11-28 生产实测形态：同为 405 + 3012，但文案是账号停用结论
+            return 405, {"code": 3012, "msg": "Your account has been suspended for misusing the Start Plan, such as proxying it to non-ZCode clients. Please contact support if you believe this is a mistake."}, {}
         if scenario == "quota_exhausted_200":
             # 2026-10-30 实测形态：Plan 通道对额度拒绝回 **HTTP 200** +
             # {"code":1005,"msg":"exceed quota limit"}（无 type/content，非 message 形状）

@@ -758,3 +758,43 @@ def test_parse_retry_after():
     assert _parse_retry_after("Wed, 21 Oct 2026 07:28:00 GMT") is None  # HTTP-date 放弃
     assert _parse_retry_after(None) is None
     assert _parse_retry_after("") is None
+
+
+@pytest.mark.integration
+class TestAccountSuspended:
+    async def test_suspended_3012_disables_immediately_with_upstream_reason(
+        self, gateway_client, fresh_app
+    ):
+        """2026-11-28 生产实测：3012「account has been suspended」是账号停用结论。
+        首次命中即禁用（不走 4 次退避），last_error 如实写停用，不换发设备指纹。"""
+        client, mock = gateway_client
+        from app.fingerprint import profile_for
+        from tests.conftest import seed_account
+
+        acc = seed_account(fresh_app, _RISK_JWT, name="a-susp")
+        old_mid = profile_for(acc).device_mid
+        fresh_app.update_account(acc)
+        mock.state.sequences[_RISK_JWT[:16]] = ["account_suspended_3012"]
+
+        res = await client.post("/v1/messages", json=_MSG_BODY)
+        assert res.status_code == 503
+        after = fresh_app.find("zai", acc.id)
+        assert after.status == Status.DISABLED
+        assert after.cooling_until is None
+        assert "上游已停用账号" in (after.last_error or "")
+        assert "unusual activity" not in (after.last_error or "")
+        assert profile_for(after).device_mid == old_mid
+
+    async def test_unusual_activity_3012_still_backs_off(self, gateway_client, fresh_app):
+        """对照组：unusual activity 仍按指数退避冷却，不被停用分支误吞。"""
+        client, mock = gateway_client
+        from tests.conftest import seed_account
+
+        acc = seed_account(fresh_app, _RISK_JWT, name="a-ua")
+        fresh_app.update_account(acc)
+        mock.state.sequences[_RISK_JWT[:16]] = ["risk_control_3012"]
+
+        await client.post("/v1/messages", json=_MSG_BODY)
+        after = fresh_app.find("zai", acc.id)
+        assert after.status == Status.COOLING
+        assert "命中风控" in (after.last_error or "")

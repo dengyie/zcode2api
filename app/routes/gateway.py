@@ -217,6 +217,16 @@ def _is_risk_control(status_code: int, text: str) -> bool:
     return any(m.lower() in low for m in constants.RISK_CONTROL_MARKERS)
 
 
+def _is_account_suspended(text: str) -> bool:
+    """3012 是否为上游**明确停用账号**的结论（非 unusual activity 瞬时频控）。
+
+    见 constants.ACCOUNT_SUSPENDED_MARKERS：这类处罚不会随冷却自愈，必须与
+    指数退避那一档区分开，否则后台会把「已被停用」展示成「风控冷却中」。
+    """
+    low = text.lower()
+    return any(m in low for m in constants.ACCOUNT_SUSPENDED_MARKERS)
+
+
 def _is_concurrency_hit(text: str) -> bool:
     """429 body 是否为「并发已满」族业务码 3008/3009/3010（区别于真频控）。
 
@@ -1582,7 +1592,17 @@ async def _try_account(req_id, account, body, incoming_headers, plan_channel,
                         settings.RISK_COOLDOWN_BASE, settings.RISK_COOLDOWN_MAX,
                         settings.RISK_BAN_STRIKES, settings.RISK_STRIKE_DECAY_SECONDS,
                     )
-                    if account.status == Status.DISABLED:
+                    if _is_account_suspended(text):
+                        # 上游原话即处罚结论：直接禁用，不走 4 次退避。也不换发设备
+                        # 指纹——停用落在账号本身，换设备既不能恢复也不该尝试规避。
+                        account.status = Status.DISABLED
+                        account.cooling_until = None
+                        account.last_error = (
+                            f"上游已停用账号 HTTP {status_code}（3012：判定滥用 Start Plan，"
+                            f"如代理给非 ZCode 客户端）；冷却/换号无法恢复，需上游申诉解封"
+                        )
+                        penalty_note = "上游停用账号，已禁用"
+                    elif account.status == Status.DISABLED:
                         account.last_error = (
                             f"风控封禁 (3012/unusual activity) HTTP {status_code}，"
                             f"确认恢复后请在后台手动启用（第 {account.risk_strikes} 次）"

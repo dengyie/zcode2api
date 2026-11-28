@@ -313,6 +313,16 @@ RISK_CONTROL_MARKERS = (
     "unusual activity",
 )
 
+# 3012 的另一形态：上游**明确停用账号**（2026-11-27/28 生产 80 次实测）：
+#   {"code":3012,"msg":"Your account has been suspended for misusing the Start Plan,
+#    such as proxying it to non-ZCode clients. Please contact support ..."}
+# 与「unusual activity」瞬时频控不同，它是账号级处罚结论——冷却/换号/换设备都不会
+# 让它自愈，继续累计 4 次 strikes 只会让同一请求在每个号上都再撞一次。命中即直接
+# 禁用，last_error 写明上游原话，后台不再误导为「风控冷却、确认后手动启用」。
+ACCOUNT_SUSPENDED_MARKERS = (
+    "account has been suspended",
+)
+
 # ── 边缘封禁（IP 级，与账号级 3012 区分）──────────────────────────────────────
 # 2026-11 magpie zcode 插件实证：同一出口 IP 同时使用 3 个 ZCode 账号即被
 # 405 封地址（2 个不封）；Start Plan ~18 请求/分钟、最多 10 在飞 → 3008 连发
