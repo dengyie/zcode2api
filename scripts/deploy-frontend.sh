@@ -47,10 +47,10 @@ fi
 JUMP="$(pick_route)"
 [ -n "$JUMP" ] || { echo "✗ tebi 与全部跳板候选(mesh-tencent/pxed)均不可达"; exit 1; }
 if [ "$JUMP" = "__direct__" ]; then
-  echo "→ 路由: mesh 直连 $HOST（L1）"
+  echo "→ 路由: mesh 直连 ${HOST}（L1）"
   R() { ssh "$HOST" "$@"; }
 else
-  echo "→ 路由: 经跳板 $JUMP → $HOST（L1 直连不可用，已降级）"
+  echo "→ 路由: 经跳板 $JUMP → ${HOST}（L1 直连不可用，已降级）"
   R() { ssh "$JUMP" "ssh $HOST \"$@\""; }
 fi
 
