@@ -438,11 +438,42 @@ class Store:
         if changed:
             logs.ok("store", f"per-account 出口补分配（listeners 供给）{len(changed)} 个账号")
 
-    @staticmethod
-    def _assign_fingerprint(account: Account) -> None:
-        """给账号分配客户端指纹并固化为 dict（随 asdict 落库，取用时还原）。"""
-        from .fingerprint import profile_for
+    def _assign_fingerprint(self, account: Account, avoid_shapes: bool = True) -> None:
+        """给账号分配客户端指纹并固化为 dict（随 asdict 落库，取用时还原）。
 
+        avoid_shapes=True（默认）：从其他账号已占用的「设备形状」里排除，
+        一号一机不只 MID 互异，平台/内核/分辨率/语言时区也尽量互异。
+        """
+        from .fingerprint import (
+            DeviceProfile,
+            egress_region_hint,
+            profile_for,
+            profile_key,
+            random_profile,
+        )
+
+        if getattr(account, "fingerprint", None) is None and avoid_shapes:
+            used: set[tuple[str, ...]] = set()
+            for items in store._accounts.values():
+                for other in items:
+                    if other.id == account.id:
+                        continue
+                    fp = other.fingerprint
+                    if isinstance(fp, dict) and fp.get("device_mid"):
+                        try:
+                            used.add(profile_key(DeviceProfile(
+                                platform=fp["platform"], arch=fp["arch"],
+                                os_version=fp["os_version"], language=fp["language"],
+                                timezone=fp["timezone"], screen=fp["screen"],
+                                device_mid=fp["device_mid"],
+                            )))
+                        except (KeyError, TypeError, ValueError):
+                            continue
+            if used:
+                account.fingerprint = random_profile(
+                    egress_region=egress_region_hint(account),
+                    avoid=frozenset(used),
+                )
         profile = profile_for(account)
         account.fingerprint = {
             "platform": profile.platform, "arch": profile.arch,

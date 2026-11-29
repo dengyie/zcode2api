@@ -63,10 +63,10 @@ def _auth_headers(account: Account) -> dict:
     profile = profile_for(account)
     headers = {
         "Content-Type": "application/json",
-        "User-Agent": f"ZCode/{constants.BILLING_APP_VERSION}",
-        "HTTP-Referer": constants.ZCODE_ORIGIN,
+        "User-Agent": f"ZCode/{constants.billing_app_version()}",
+        "HTTP-Referer": constants.BILLING_REFERER,
         "X-Title": constants.BILLING_TITLE,
-        "X-ZCode-App-Version": constants.BILLING_APP_VERSION,
+        "X-ZCode-App-Version": constants.billing_app_version(),
         "X-Platform": profile.platform_full,
         "X-Release-Channel": constants.BILLING_RELEASE_CHANNEL,
         "X-Client-Language": profile.language,

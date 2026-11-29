@@ -69,23 +69,27 @@ def _normalize_user_system(system: object) -> list[dict]:
     return out
 
 
-def _environment_text() -> str:
+def _environment_text(
+    platform: str | None = None,
+    os_version: str | None = None,
+) -> str:
     """构建 environment 动态块（对齐 Magpie packages/zcode/index.mjs environment()）。
 
     hub 是网关、不掌握下游 agent 的 cwd/git/shell，故按 Magpie 在「未知 place」
     时的形态省略 cwd/git，只保留 platform / OS Version / untrustedNote 三行；
-    platform 与 OS Version 直接来自本服务伪装的身份常量，与 X-Platform /
-    X-Os-Version 头同源。
+    platform 与 OS Version 取传入的账号指纹值（无则回退全局伪装常量），
+    与该账号 X-Platform / X-Os-Version 头同源。
     """
     e = _ZCODE_PROMPT.get("environment") or {}
-    plat_and_arch = (constants.CLIENT_PLATFORM or "darwin-arm64").split("-", 1)
+    plat_and_arch = (platform or constants.CLIENT_PLATFORM or "darwin-arm64").split("-", 1)
     plat = plat_and_arch[0] or "darwin"
     arch = plat_and_arch[1] if len(plat_and_arch) > 1 else "arm64"
+    os_ver = os_version or constants.IDENTITY_OS_VERSION
     lines = [
         e.get("heading", "# Environment"),
         e.get("invokedLine", "You have been invoked in the following environment: "),
         f" - {e.get('platformLabel', 'Platform')}: {plat}",
-        f" - {e.get('osVersionLabel', 'OS Version')}: {plat} {constants.IDENTITY_OS_VERSION} {arch}",
+        f" - {e.get('osVersionLabel', 'OS Version')}: {plat} {os_ver} {arch}",
         f" - {e.get('untrustedNote', '')}",
     ]
     return "\n".join(lines)
@@ -152,10 +156,17 @@ def _is_date_turn_text(text: object) -> bool:
     return isinstance(text, str) and "<system-reminder>" in text and "Today's date is" in text
 
 
-def apply_current_date_turn(body: dict, model: str | None = None) -> bool:
+def apply_current_date_turn(
+    body: dict,
+    model: str | None = None,
+    platform: str | None = None,
+    os_version: str | None = None,
+) -> bool:
     """把官方 meta_user 上下文（desktopContext / environment / poweredBy / 当前日期）补进首条 user 轮。
 
     幂等：首条消息已含 `<system-reminder>...Today's date is...` 则跳过。
+    platform / os_version 为账号指纹值，保证正文 environment 与 X-Platform /
+    X-Os-Version 头同源（win32 账号不得在正文声称 darwin）。
     """
     messages = body.get("messages")
     if not isinstance(messages, list) or not messages:
@@ -173,7 +184,7 @@ def apply_current_date_turn(body: dict, model: str | None = None) -> bool:
     desktop_ctx = _ZCODE_PROMPT.get("desktopContext")
     if isinstance(desktop_ctx, str) and desktop_ctx.strip():
         parts.append(desktop_ctx)
-    parts.append(_environment_text())
+    parts.append(_environment_text(platform, os_version))
     if isinstance(model, str) and model.strip():
         powered = str(_ZCODE_PROMPT.get("poweredBy") or "")
         if powered:
@@ -376,15 +387,19 @@ def transform_body(
     model: str | None = None,
     device_mid: str | None = None,
     session_id: str | None = None,
+    platform: str | None = None,
+    os_version: str | None = None,
 ) -> dict:
     """按 anthropic 通道变换 body（原地修改并返回）。变换失败静默保持原样。
 
     user_id 为 JWT sub（仅用于兜底）；attribution 优先用 device_mid/session_id 组 blob。
+    platform / os_version 为账号指纹值（agent.build_request 传 profile.platform_full /
+    profile.os_version），正文 environment 与该账号身份头同源——不传则回退全局伪装常量。
     """
     try:
         apply_start_plan_system(body, model)
         apply_cache_control(body)
-        apply_current_date_turn(body, model)
+        apply_current_date_turn(body, model, platform, os_version)
         attribution = attribution_user_id(device_mid, session_id) if (device_mid or session_id) else None
         if attribution:
             apply_user_id(body, attribution)

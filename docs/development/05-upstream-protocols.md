@@ -161,7 +161,7 @@ zcode-switch Windows 路径读注册表本机真实版同值。**活动投放按
   "X-ZCode-Agent": "glm",
   "X-Platform": "{platform}-{arch}",
   "X-Os-Category": "{osCategory}",
-  "X-Release-Channel": "stable",
+  "X-Release-Channel": "production",
   "X-Client-Language": "{locale}",
   "X-Client-Timezone": "{timezone}",
   "X-Title": "Z Code@{sourceTitle}",

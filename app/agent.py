@@ -30,6 +30,12 @@ _DROP_HEADERS = {
     "connection",
     "true-client-ip",
     "x-original-forwarded-for",
+    # 2026-11-29 review P2：客户端伪造 IP / 请求来源头，官方 ZCode 桌面端
+    # 永不携带；透传会与出口 IP 真实地理矛盾（与 locale 对齐防线同向）。
+    "x-client-ip",
+    "x-originating-ip",
+    "x-remote-addr",
+    "x-requested-with",
     # 身份/追踪头由本服务仿真生成，禁止客户端透传覆盖（指纹一致性）
     "x-device-mid",
     "x-request-id",
@@ -69,8 +75,11 @@ _DROP_HEADERS = {
 # 基础设施头（2026-09 review）：官方客户端永不携带，透传泄露部署拓扑并构成指纹矛盾。
 # openai-*（organization/project/beta 等）是 OpenAI SDK 特征头族（2026-11-21 review
 # P2/P3）：官方 ZCode 桌面端对 z.ai 上游永不携带，透传即矛盾信号。
+# 2026-11-29 review P2 补：sec-ch-* 是浏览器 Client Hints UA 族（官方 Electron
+# 桌面端不发）；x-aliyun-* 含验证码配置 req 头（签发由本服务接管，透传即串号）。
 _DROP_HEADER_PREFIXES = ("x-zcode", "x-stainless", "x-forwarded", "forwarded",
-                         "x-real-ip", "via", "cf-", "cdn-loop", "openai-")
+                         "x-real-ip", "via", "cf-", "cdn-loop", "openai-",
+                         "sec-ch-", "x-aliyun-")
 
 
 def build_request(
@@ -152,6 +161,8 @@ def build_request(
             body, user_id, model,
             device_mid=profile.device_mid,
             session_id=session_id,
+            platform=profile.platform_full,
+            os_version=profile.os_version,
         )
         # Start Plan 请求头部对齐 Magpie packages/zcode/index.mjs startHeaders：
         # 不带 anthropic-beta（工具搜索 beta 仅 coding-plan 用）、不带 x-api-key
@@ -171,7 +182,7 @@ def build_request(
             **auth,
             "anthropic-version": constants.ANTHROPIC_VERSION,
             "User-Agent": settings.USER_AGENT,
-            "X-ZCode-App-Version": constants.X_ZCODE_APP_VERSION,
+            "X-ZCode-App-Version": constants.client_app_version(),
             "X-ZCode-Agent": constants.X_ZCODE_AGENT,
             "HTTP-Referer": constants.HTTP_REFERER,
         }

@@ -73,17 +73,29 @@ _OS_VERSIONS = {
     "win32": ("10.0.19045", "10.0.22000", "10.0.22621", "10.0.22631", "10.0.26100", "10.0.26200"),
     "linux": ("5.15.0-91-generic", "6.1.0-18-amd64", "6.8.0-45-generic"),
 }
-# 语言-时区真实地区组合（X-Client-Language ↔ X-Client-Timezone，激活事件同源）
-_LOCALES = (
-    ("zh-CN", "Asia/Shanghai"),
-    ("en-US", "America/New_York"),
-    ("en-US", "America/Los_Angeles"),
-    ("en-GB", "Europe/London"),
-    ("de-DE", "Europe/Berlin"),
-    ("ja-JP", "Asia/Tokyo"),
-    ("ko-KR", "Asia/Seoul"),
-    ("en-SG", "Asia/Singapore"),
+# 语言-时区真实地区组合（X-Client-Language ↔ X-Client-Timezone，激活事件同源）。
+# 三元组 = (language, timezone, region_tag)：region_tag 是出口地区约束词，
+# egress_region 命中时 locale 与出口地区一致（ja-JP 账号不会从美国 IP 冒出）。
+_LOCALES: tuple[tuple[str, str, str], ...] = (
+    ("zh-CN", "Asia/Shanghai", "cn"),
+    ("en-US", "America/New_York", "us"),
+    ("en-US", "America/Los_Angeles", "us"),
+    ("en-GB", "Europe/London", "uk"),
+    ("de-DE", "Europe/Berlin", "de"),
+    ("ja-JP", "Asia/Tokyo", "jp"),
+    ("ko-KR", "Asia/Seoul", "kr"),
+    ("en-SG", "Asia/Singapore", "sg"),
 )
+# region_tag → 同区候选集（egress_region 命中表内词即收敛到该区组合）
+_REGION_LOCALES: dict[str, tuple[tuple[str, str], ...]] = {
+    "us": (("en-US", "America/New_York"), ("en-US", "America/Los_Angeles")),
+    "uk": (("en-GB", "Europe/London"),),
+    "de": (("de-DE", "Europe/Berlin"),),
+    "jp": (("ja-JP", "Asia/Tokyo"),),
+    "kr": (("ko-KR", "Asia/Seoul"),),
+    "sg": (("en-SG", "Asia/Singapore"),),
+    "cn": (("zh-CN", "Asia/Shanghai"),),
+}
 
 _SCREEN_RE = re.compile(r"^\d{3,4}x\d{3,4}$")
 # os.release() 形态门（host_real 放行用）：主版本.次版本.修订 + 可选后缀
@@ -142,26 +154,81 @@ def _validate(profile: DeviceProfile, host_real: bool = False) -> None:
             raise ValueError(
                 f"非桌面 SKU: {profile.platform_full}/{profile.os_version}/{profile.screen}"
             )
-        if (profile.language, profile.timezone) not in _LOCALES:
+        if (profile.language, profile.timezone) not in {
+            (lang, tz) for lang, tz, _ in _LOCALES
+        }:
             raise ValueError(f"语言/时区组合不真实: {profile.language}/{profile.timezone}")
     if not _SCREEN_RE.match(profile.screen):
         raise ValueError(f"分辨率形态非法: {profile.screen}")
     uuid.UUID(profile.device_mid)  # 必须是合法 UUID
 
 
-def random_profile() -> DeviceProfile:
-    """随机生成一份成套桌面 SKU 档案（生成时自校验）。"""
-    platform, arch, os_version, screen = secrets.choice(_SKU_POOL)
-    language, timezone = secrets.choice(_LOCALES)
-    profile = DeviceProfile(
-        platform=platform,
-        arch=arch,
-        os_version=os_version,
-        language=language,
-        timezone=timezone,
-        screen=screen,
-        device_mid=str(uuid.uuid4()),
-    )
+def _pick_locale(egress_region: str | None = None) -> tuple[str, str]:
+    """选语言/时区：有出口地区提示时收敛到该地区真实存在的组合。
+
+    2026-11-29 review P2：zh-CN/Asia/Shanghai 搭 us-west 出口是结构性矛盾
+    信号（语言/时区与 IP 地理不符，官方一号一机不会这样组合）。地区无候选
+    时回退全域池，不阻塞分配。
+    """
+    if egress_region:
+        candidates = _REGION_LOCALES.get(egress_region)
+        if candidates:
+            return secrets.choice(candidates)
+    language, timezone, _ = secrets.choice(_LOCALES)
+    return language, timezone
+
+
+def profile_key(profile: DeviceProfile) -> tuple[str, ...]:
+    """档案「设备形状」键（不含 device_mid）：全字段互异防线的比较口径。"""
+    return (profile.platform, profile.arch, profile.os_version,
+            profile.language, profile.timezone, profile.screen)
+
+
+def egress_region_hint(account) -> str | None:
+    """从账号出口 URL 推导地区约束词（TP 网关 URL 的 __region_XX__ 段）。
+
+    仅识别 TetherPool 网关 URL；listener URL（127.0.0.1:110xx）不含地区元数据，
+    返回 None 走全域池，不凭监听端口猜地理位置。us-west → us，未知地区不放宽
+    成随便选（取不到约束就维持现状），只回 None。
+    """
+    url = getattr(account, "egress", None)
+    if not url:
+        return None
+    match = re.search(r"__region_([a-z0-9_\-]+)", url, re.IGNORECASE)
+    if not match:
+        return None
+    region = match.group(1).lower().split("-", 1)[0]
+    return region if region in _REGION_LOCALES else None
+
+
+def random_profile(
+    egress_region: str | None = None,
+    avoid: frozenset[tuple[str, ...]] | None = None,
+) -> DeviceProfile:
+    """随机生成一份成套桌面 SKU 档案（生成时自校验）。
+
+    egress_region：账号出口地区标签（us/uk/de/jp/kr/sg/cn），命中
+    _REGION_LOCALES 时语言/时区从该地区组合中选；None/未命中全域随机。
+    avoid：已被其他账号占用的档案形状键集合，命中则重抽——防止多账号
+    除 device_mid 外全字段相同（2026-11-29 review P2 互异防线）。
+    """
+    for _ in range(30 if avoid else 1):
+        platform, arch, os_version, screen = secrets.choice(_SKU_POOL)
+        language, timezone = _pick_locale(egress_region)
+        profile = DeviceProfile(
+            platform=platform,
+            arch=arch,
+            os_version=os_version,
+            language=language,
+            timezone=timezone,
+            screen=screen,
+            device_mid=str(uuid.uuid4()),
+        )
+        if not avoid or profile_key(profile) not in avoid:
+            _validate(profile)
+            return profile
+    # 池饱和（理论 25 SKU × 8 locale = 200 套）：MID 仍互异，放行并留痕
+    logs.warn("fingerprint", f"设备形状池饱和（avoid={len(avoid)}），放行重复形状")
     _validate(profile)
     return profile
 
@@ -205,16 +272,32 @@ def host_profile(device_mid: str | None = None):
     return profile
 
 
-def assign(account) -> DeviceProfile:
-    """入池分配档案：成套高可信桌面 SKU + 全新 device_mid（一号一台设备）。"""
-    account.fingerprint = random_profile()
+def assign(
+    account,
+    egress_region: str | None = None,
+    avoid: frozenset[tuple[str, ...]] | None = None,
+) -> DeviceProfile:
+    """入池分配档案：成套高可信桌面 SKU + 全新 device_mid（一号一台设备）。
+
+    egress_region 缺省从账号出口 URL 推导；avoid 为其他账号占用的形状键。
+    """
+    account.fingerprint = random_profile(
+        egress_region or egress_region_hint(account), avoid=avoid,
+    )
     return account.fingerprint
 
 
-def rotate(account) -> DeviceProfile:
+def rotate(
+    account,
+    egress_region: str | None = None,
+    avoid: frozenset[tuple[str, ...]] | None = None,
+) -> DeviceProfile:
     """换发全新档案（device_mid 必变；风控后换设备语义）。
 
-    换发换一整台成套 SKU（平台/内核/屏幕都可能变）+ 新 device_mid。
+    换发换一整台成套 SKU（平台/内核/屏幕都可能变）+ 新 device_mid；
+    地区仍跟随当前出口，形状避开其他账号（与入池分配同防线）。
     """
-    account.fingerprint = random_profile()
+    account.fingerprint = random_profile(
+        egress_region or egress_region_hint(account), avoid=avoid,
+    )
     return account.fingerprint

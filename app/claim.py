@@ -563,7 +563,7 @@ def _claim_headers(account: Account, verify_param: str, region: str | None) -> d
         headers["X-Aliyun-Captcha-Verify-Region"] = region.strip()
     # 实测缺版本/平台头时即使验证码有效也 3007（_auth_headers 已带，此处显式
     # 兜底防止基座头漂移）。平台必须跟账号档案走，禁止再盖成全局 darwin-arm64。
-    headers["X-ZCode-App-Version"] = constants.BILLING_APP_VERSION
+    headers["X-ZCode-App-Version"] = constants.billing_app_version()
     return headers
 
 

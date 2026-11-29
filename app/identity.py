@@ -58,7 +58,7 @@ def build_identity_headers(account=None) -> dict[str, str]:
     identity.ts 同策略：服务端部署在 Linux 时 platform.* 会暴露云服务器特征，
     与官方桌面端形状不符）。env 覆盖仅用于无 account 路径的指纹实验。
     """
-    app_version = _clean(constants.CLIENT_APP_VERSION)
+    app_version = _clean(constants.client_app_version())
     if account is not None:
         from .fingerprint import profile_for
 

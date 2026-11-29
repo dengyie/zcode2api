@@ -242,13 +242,36 @@ async def rotate_fingerprint(account_id: str):
 
     场景：账号被风控后换设备重生；或怀疑指纹污染时手动更换。
     """
-    from ..fingerprint import profile_for, rotate
+    from ..fingerprint import (
+        DeviceProfile,
+        egress_region_hint,
+        profile_for,
+        profile_key,
+        rotate,
+    )
 
     acc = store.find_any(account_id)
     if not acc:
         raise HTTPException(404, "账号不存在")
     old = profile_for(acc)
-    profile = rotate(acc)
+    # 换机形状避开其他账号（一号一机互异防线），地区跟随当前出口
+    used: set[tuple[str, ...]] = set()
+    for items in store.list_accounts():
+        if items.id == acc.id:
+            continue
+        fp = items.fingerprint
+        if isinstance(fp, dict) and fp.get("device_mid"):
+            try:
+                used.add(profile_key(DeviceProfile(
+                    platform=fp["platform"], arch=fp["arch"],
+                    os_version=fp["os_version"], language=fp["language"],
+                    timezone=fp["timezone"], screen=fp["screen"],
+                    device_mid=fp["device_mid"],
+                )))
+            except (KeyError, TypeError, ValueError):
+                continue
+    profile = rotate(acc, egress_region=egress_region_hint(acc),
+                     avoid=frozenset(used))
     acc.installed_at = None  # 换机后必须重跑安装序，旧 MID 的日活不能顶新设备
     store.update_account(acc)
     _schedule_install(acc)

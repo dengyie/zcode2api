@@ -212,6 +212,22 @@ def is_newer_version(candidate: str, baseline: str) -> bool:
     return c_pad > b_pad
 
 
+def client_app_version() -> str:
+    """messages/Plan 通道版本唯一真相源（运行期 set_active_version 后读当前值）。
+
+    2026-11-29 review P2：此前三个 builder 各读不同快照——identity 读
+    CLIENT_APP_VERSION、agent 回退通道读 X_ZCODE_APP_VERSION 别名、quota
+    读 BILLING_APP_VERSION。X_ZCODE_APP_VERSION 是模块级别名，任何绕过
+    set_active_version 的直接重赋值都会让它与 UA 漂移；统一走本函数。
+    """
+    return CLIENT_APP_VERSION
+
+
+def billing_app_version() -> str:
+    """billing/claim 通道版本唯一真相源（version_tracker 运行期可直接重赋）。"""
+    return BILLING_APP_VERSION
+
+
 def set_active_version(new_version: str) -> str:
     """动态更新客户端伪装版本号（当自动探测发现新版本时）。
 
@@ -250,6 +266,8 @@ def set_active_version(new_version: str) -> str:
 # 无尾斜杠：与 zcode-switch（billing 实证形态）及本服务 billing 头统一，
 # 消除 messages/billing 通道间 Referer 形状抖动
 HTTP_REFERER = "https://zcode.z.ai"
+# quota billing 头 Referer 同值别名（历史引用，勿改出双形状）
+BILLING_REFERER = HTTP_REFERER
 CAPTCHA_HEADER = "X-Aliyun-Captcha-Verify-Param"
 # region 头（zapi captcha.ts REGION_HEADER；与 PARAM 成对下发，缺失易 3007）
 CAPTCHA_REGION_HEADER = "X-Aliyun-Captcha-Verify-Region"
