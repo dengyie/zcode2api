@@ -228,3 +228,40 @@ async def test_add_accounts_refresh_after_install_scheduling(fresh_app, monkeypa
     assert result["count"] == 1
     assert order[0] == "install"
     assert order[-1] == "refresh"
+
+
+# ── 启动兜底：未安装账号补跑安装序（2.7.87 生产缺口根修）────────────────────
+class TestPendingInstallRetries:
+    def test_only_uninstalled_scheduled(self, fresh_app, monkeypatch):
+        """installed_at=None 的账号启动补调度；已安装号跳过（幂等零上游流量）。"""
+        import time as _time
+
+        from app import main
+
+        done = fresh_app.add_account("zai", "done", _fake_jwt("done"))
+        pending = fresh_app.add_account("zai", "pending", _fake_jwt("pending"))
+        done.installed_at = _time.time()  # 已安装
+        assert pending.installed_at is None
+
+        scheduled: list[str] = []
+        monkeypatch.setattr(admin_api, "_schedule_install",
+                            lambda acc: scheduled.append(acc.id))
+
+        count = main._schedule_pending_installs()
+
+        assert count == 1
+        assert scheduled == [pending.id]
+
+    def test_all_installed_schedules_nothing(self, fresh_app, monkeypatch):
+        import time as _time
+
+        from app import main
+
+        acc = fresh_app.add_account("zai", "a", _fake_jwt("a"))
+        acc.installed_at = _time.time()
+        scheduled: list[str] = []
+        monkeypatch.setattr(admin_api, "_schedule_install",
+                            lambda acc: scheduled.append(acc.id))
+
+        assert main._schedule_pending_installs() == 0
+        assert scheduled == []

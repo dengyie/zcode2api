@@ -122,6 +122,26 @@ def _backfill_install_ids() -> int:
     return backfilled
 
 
+def _schedule_pending_installs() -> int:
+    """启动时给 installed_at 为空的存量账号补跑按账号安装序（2.7.87 生产缺口根修）。
+
+    安装序只在入池/换发/回填时调度一次，出口瞬态故障（tarnumber02 01:17
+    ConnectError、pennyumber86 20:41 同型实锤）打挂后没有任何自动重试路径——
+    账号长期处于「未激活设备」形态（billing 流量有、app_launch/日活无，官方
+    一号一机不可能）。启动统一补调度：run_install_sequence_for_account 幂等
+    （installed_at 非空零上游请求直接跳过），已安装号零成本；失败号自然重试，
+    再失败下轮启动继续兜。返回补调度账号数（留痕用）。
+    """
+    from .routes.admin_api import _schedule_install
+    from .store import store
+
+    pending = [a for a in store.list_accounts()
+               if not getattr(a, "installed_at", None)]
+    for account in pending:
+        _schedule_install(account)
+    return len(pending)
+
+
 # 启动安装序的后台任务引用：事件循环对 task 只持弱引用（asyncio 官方文档），
 # 不保存引用任务可能被 GC 中途丢弃且无日志 —— 与 captcha._refill_task 同一模式
 _install_task: asyncio.Task | None = None
@@ -205,6 +225,14 @@ async def lifespan(app: FastAPI):
             logs.ok("install", f"存量账号补配安装身份 ×{installed}")
     except Exception as err:  # noqa: BLE001
         logs.err("lifespan", f"安装身份回填失败（跳过，服务继续）: "
+                             f"{type(err).__name__}: {err}")
+    try:
+        pending = _schedule_pending_installs()
+        if pending:
+            logs.ok("install", f"未安装存量账号补跑安装序 ×{pending}"
+                               f"（安装失败自动重试兜底，幂等跳过已安装号）")
+    except Exception as err:  # noqa: BLE001
+        logs.err("lifespan", f"未安装补跑调度失败（跳过，服务继续）: "
                              f"{type(err).__name__}: {err}")
     try:
         plan_guard.warm()  # 冷却表回读+过期行清理前移到启动，调度路径不承担磁盘 I/O
