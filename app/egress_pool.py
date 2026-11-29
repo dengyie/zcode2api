@@ -348,23 +348,60 @@ def _edge_kind(raw: str) -> str:
 
 
 async def _tp_node_tiers() -> dict[str, str]:
-    """IP-Pool 节点名 → tier 快照（tier 泄漏巡检用，2026-11-21 P3）。
+    """本 service allocation 节点名 → tier 快照（tier 泄漏巡检用，2026-11-21 P3）。
 
-    拉取失败/解析失败返回空 dict（fail-open：巡检跳过，不打扰）。节点清单
-    是全量大响应（900+ 节点 ~650KB），只在巡检节奏调用，不进热路径。"""
-    st, raw, _hdrs = await asyncio.to_thread(
-        _tp_http, "GET", f"{settings.TP_API}/v1/nodes",
-        None, _tp_headers(), 30)
+    2.7.90 根修：原拉全量 /v1/nodes（admin-only，service token 按鉴权设计
+    恒 401——3 天 8 次巡检全部静默失败的真根因），改走消费面端点
+    `/v1/allocation/node-tiers?service=X`（ip-pool 2026-11-30 新增，scope =
+    本 service 当前 allocation 的节点，返回 {node_name: tier} dict）。巡检
+    只需要 allocation 所占节点的 tier，全量清单本就不该给消费方。
+    拉取失败/解析失败返回空 dict（fail-open：巡检跳过，不打扰）。"""
+    from . import logs
+
+    try:
+        st, raw, _hdrs = await asyncio.to_thread(
+            _tp_http, "GET",
+            f"{settings.TP_API}/v1/allocation/node-tiers?service={settings.TP_SERVICE}",
+            None, _tp_headers(), 30)
+    except Exception as exc:  # noqa: BLE001 - 网络层失败留痕后 fail-open
+        logs.info("egress_pool",
+                  f"[tier-audit] 节点快照拉取异常: {type(exc).__name__}: {str(exc)[:120]}")
+        return {}
     if st != 200:
+        logs.info("egress_pool", f"[tier-audit] 节点快照 HTTP {st}（正文前 120 字: "
+                                 f"{raw[:120]!r}）")
         return {}
     try:
         data = json.loads(raw)
-    except ValueError:
+    except ValueError as exc:
+        logs.info("egress_pool", f"[tier-audit] 节点快照 JSON 解析失败: {exc}（{len(raw)}B）")
         return {}
-    if not isinstance(data, list):
+    if not isinstance(data, dict):
+        logs.info("egress_pool",
+                  f"[tier-audit] 节点快照形态异常: {type(data).__name__}"
+                  f"（正文前 120 字: {raw[:120]!r}）")
         return {}
-    return {n.get("name") or "": n.get("tier") or ""
-            for n in data if isinstance(n, dict) and n.get("name")}
+    return {str(k): str(v or "") for k, v in data.items() if k}
+
+
+async def _fetch_tiers_with_retry(attempts: int = 3, gap_s: float = 30.0) -> dict[str, str]:
+    """tier 快照带重试（2.7.89 根修）：tier 巡检是启动一次性任务，此前 8/8 次
+    尝试全部撞上启动期 TP API 突发压力（每次都发生在重启后 ~30-40s）静默
+    失败——防线从未生效过。失败原因逐次留痕（_tp_node_tiers 内），间隔
+    gap_s 再试；3 次穷尽返回空 dict（巡检按既有 fail-open 跳过）。"""
+    from . import logs
+
+    for attempt in range(1, attempts + 1):
+        tiers = await _tp_node_tiers()
+        if tiers:
+            if attempt > 1:
+                logs.info("egress_pool",
+                          f"[tier-audit] 节点快照第 {attempt} 次拉取成功"
+                          f"（{len(tiers)} 节点）")
+            return tiers
+        if attempt < attempts:
+            await asyncio.sleep(gap_s)
+    return {}
 
 
 class TetherPoolEgress:
@@ -1175,9 +1212,11 @@ class TetherPoolEgress:
         allocs, _banned = await _tp_live_snapshot()
         if not allocs:
             return
-        tiers = await _tp_node_tiers()
+        # 2.7.89：带重试的 tier 快照（3 次 × 30s 间隔，失败原因留痕）——
+        # 此前启动一次性巡检 8/8 次撞启动期 TP API 突发压力静默失败，防线从未生效
+        tiers = await _fetch_tiers_with_retry()
         if not tiers:
-            logs.info("egress_pool", "[tier-audit] 节点 tier 快照不可用，跳过本轮")
+            logs.info("egress_pool", "[tier-audit] 节点 tier 快照不可用（3 次重试穷尽），跳过本轮")
             return
         leaked: list[tuple[str, str, str]] = []  # (aid, node, tier)
         for aid, node in allocs.items():

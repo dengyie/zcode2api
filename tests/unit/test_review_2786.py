@@ -339,3 +339,64 @@ def _run_sync(coro):
 
 async def _noop_sleep(_seconds):
     return None
+
+
+# ── tier 快照带重试（2.7.89：启动巡检 8/8 次静默失败根修）────────────────────
+class TestTierSnapshotRetry:
+    def test_retry_until_success(self, monkeypatch):
+        from app import egress_pool
+
+        calls = {"n": 0}
+        gaps_seen: list[float] = []
+
+        async def fake_fetch():
+            calls["n"] += 1
+            if calls["n"] < 3:
+                return {}  # 启动期突发压力模拟
+            return {"node-a": "standard"}
+
+        async def fake_sleep(seconds):
+            gaps_seen.append(seconds)
+
+        monkeypatch.setattr(egress_pool, "_tp_node_tiers", fake_fetch)
+        monkeypatch.setattr(egress_pool.asyncio, "sleep", fake_sleep)
+
+        result = _run_sync(egress_pool._fetch_tiers_with_retry())
+
+        assert result == {"node-a": "standard"}
+        assert calls["n"] == 3
+        assert gaps_seen == [30.0, 30.0]
+
+    def test_exhausted_returns_empty(self, monkeypatch):
+        from app import egress_pool
+
+        calls = {"n": 0}
+
+        async def always_empty():
+            calls["n"] += 1
+            return {}
+
+        async def fake_sleep(_s):
+            return None
+
+        monkeypatch.setattr(egress_pool, "_tp_node_tiers", always_empty)
+        monkeypatch.setattr(egress_pool.asyncio, "sleep", fake_sleep)
+
+        result = _run_sync(egress_pool._fetch_tiers_with_retry(attempts=3))
+
+        assert result == {}
+        assert calls["n"] == 3
+
+    def test_first_try_success_no_gap(self, monkeypatch):
+        from app import egress_pool
+
+        async def ok():
+            return {"n1": "premium"}
+
+        async def fail_sleep(_s):  # 首次成功不得触发等待
+            raise AssertionError("首次成功不应 sleep")
+
+        monkeypatch.setattr(egress_pool, "_tp_node_tiers", ok)
+        monkeypatch.setattr(egress_pool.asyncio, "sleep", fail_sleep)
+
+        assert _run_sync(egress_pool._fetch_tiers_with_retry()) == {"n1": "premium"}
