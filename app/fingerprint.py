@@ -272,6 +272,42 @@ def host_profile(device_mid: str | None = None):
     return profile
 
 
+def used_shapes(exclude_id: str | None = None) -> frozenset[tuple[str, ...]]:
+    """当前池内所有账号已占用的设备形状键（2.7.86 review F3/F4 收口）。
+
+    exclude_id 排除自身（换发场景）；残缺档案跳过不炸。供 assign/rotate
+    的 avoid 参数与各换发路径复用——互异防线单点维护。
+    """
+    from . import store as _store_mod
+
+    used: set[tuple[str, ...]] = set()
+    try:
+        accounts = _store_mod.store.list_accounts()
+    except Exception:  # noqa: BLE001 - store 未初始化（极早启动期）退空集
+        return frozenset()
+    for other in accounts:
+        if exclude_id and other.id == exclude_id:
+            continue
+        fp = other.fingerprint
+        # 内存态两种形态都要认（2026-11-29 生产实证）：restore 后是 dict，
+        # 但任何 profile_for() 调用（gateway 每请求/quota 刷新/后台列表）都会
+        # 把 fingerprint 原地换成 DeviceProfile 对象——只认 dict 会让互异防线
+        # 在运行期对大部分账号静默失效（pennyumber86 rotate 撞 wynn 形状实锤）。
+        if isinstance(fp, DeviceProfile):
+            used.add(profile_key(fp))
+        elif isinstance(fp, dict) and fp.get("device_mid"):
+            try:
+                used.add(profile_key(DeviceProfile(
+                    platform=fp["platform"], arch=fp["arch"],
+                    os_version=fp["os_version"], language=fp["language"],
+                    timezone=fp["timezone"], screen=fp["screen"],
+                    device_mid=fp["device_mid"],
+                )))
+            except (KeyError, TypeError, ValueError):
+                continue
+    return frozenset(used)
+
+
 def assign(
     account,
     egress_region: str | None = None,

@@ -123,7 +123,6 @@ async def fetch_quota(account: Account) -> dict:
     headers = _auth_headers(account)
     base = settings.ZCODE_BILLING_BASE
     result: dict = {}
-
     # 出口必须与 billing/claim 链一致：BILLING_EGRESS=proxy 时走家宽代理，
     # direct 时绕过 env/系统代理。此前默认 trust_env=True 会在 proxy 模式下
     # 让「占多数」的 quota 刷新从直连出口出去（与领奖/请求出口错配）。
@@ -135,8 +134,12 @@ async def fetch_quota(account: Account) -> dict:
                  else {"trust_env": trust_env})
     async with httpx.AsyncClient(timeout=20, **client_kw) as client:
         async def _get(path: str):
+            # x-request-id 每请求全新（2.7.86 review P3）：三路并发共享一份
+            # headers 时同 ID 三连发，官方客户端每请求独立——复制后重写该头。
+            req_headers = dict(headers)
+            req_headers["x-request-id"] = str(uuid.uuid4())
             try:
-                return await client.get(f"{base}{path}", headers=headers)
+                return await client.get(f"{base}{path}", headers=req_headers)
             except httpx.HTTPError as exc:
                 # 传输层失败留痕（2026-11-22 迭代二 F2）：三路全 None 时 fetch_quota
                 # 走「billing 为空」分支零输出——出口/网络整夜故障 = 16 轮静默失败，

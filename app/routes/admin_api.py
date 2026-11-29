@@ -97,10 +97,6 @@ async def add_accounts(payload: dict = Body(...)):
         name = payload.get("name") or f"{provider}-{len(store.list_accounts(provider)) + 1}"
         acc = store.add_account(provider, name, tok)
         added.append(acc.id)
-    # 立即刷新一次额度（仅 zai jwt）
-    fresh = [a for a in store.list_accounts(provider) if a.id in added and a.mode == "jwt"]
-    if fresh:
-        await refresh_accounts(fresh)
     # 真新增（id 不在加号前的集合里；重复 token 返回旧账号自动跳过）
     new_accounts = [a for a in store.list_accounts(provider)
                     if a.id in added and a.id not in existing]
@@ -108,6 +104,13 @@ async def add_accounts(payload: dict = Body(...)):
         _schedule_install(acc)  # 按账号安装序（含 apiKey 账号，幂等）
         if acc.mode == "jwt":
             _schedule_auto_claim(acc)  # 授权完成即激活+自动领取，入池即吃满活动
+    # 立即刷新一次额度（仅 zai jwt）——必须晚于安装序调度（2.7.86 review P2）：
+    # 上游对全新 device_mid 的首次可见流量应是 app_launch/app_daily_active
+    # （官方时序 = 安装→登录→计费），billing 探针先于安装序 = 未经激活的
+    # 设备直打计费端点的矛盾形态。refresh 与安装序后台并发，安装序秒级完成。
+    fresh = [a for a in store.list_accounts(provider) if a.id in added and a.mode == "jwt"]
+    if fresh:
+        await refresh_accounts(fresh)
     # count 只计真新增（2026-11-21 review P3）：原 len(added) 把去重命中的旧
     # 账号也计入，响应高估新增数诱导误判；added/ids 仍回全量受理清单
     return {"count": len(new_accounts), "ids": added}
@@ -242,36 +245,15 @@ async def rotate_fingerprint(account_id: str):
 
     场景：账号被风控后换设备重生；或怀疑指纹污染时手动更换。
     """
-    from ..fingerprint import (
-        DeviceProfile,
-        egress_region_hint,
-        profile_for,
-        profile_key,
-        rotate,
-    )
+    from ..fingerprint import egress_region_hint, profile_for, rotate, used_shapes
 
     acc = store.find_any(account_id)
     if not acc:
         raise HTTPException(404, "账号不存在")
     old = profile_for(acc)
     # 换机形状避开其他账号（一号一机互异防线），地区跟随当前出口
-    used: set[tuple[str, ...]] = set()
-    for items in store.list_accounts():
-        if items.id == acc.id:
-            continue
-        fp = items.fingerprint
-        if isinstance(fp, dict) and fp.get("device_mid"):
-            try:
-                used.add(profile_key(DeviceProfile(
-                    platform=fp["platform"], arch=fp["arch"],
-                    os_version=fp["os_version"], language=fp["language"],
-                    timezone=fp["timezone"], screen=fp["screen"],
-                    device_mid=fp["device_mid"],
-                )))
-            except (KeyError, TypeError, ValueError):
-                continue
     profile = rotate(acc, egress_region=egress_region_hint(acc),
-                     avoid=frozenset(used))
+                     avoid=used_shapes(exclude_id=acc.id))
     acc.installed_at = None  # 换机后必须重跑安装序，旧 MID 的日活不能顶新设备
     store.update_account(acc)
     _schedule_install(acc)
@@ -447,9 +429,13 @@ async def login_poll(flow_id: str):
         logs.warn("oauth", f"授权结果无凭证 flow_id={flow_id}")
         return {"status": "failed", "message": "未能从授权结果中获取凭证"}
 
+    # 安装序先于 auto_claim 调度（2.7.86 review P2）：两条链都会发激活事件，
+    # 官方时序 = 安装（app_launch）→ 登录 → 日活/领取；反序会让两条激活序
+    # 并发竞速。安装序有 installed_at 幂等 + _install_pending 在途去重，
+    # auto_claim 的日活上报由上游按 device_mid+日期去重，竞速无害但形态乱序。
+    _schedule_install(account)  # 按账号安装序（幂等；apiKey 账号同样安装）
     if account.mode == "jwt":
         _schedule_auto_claim(account)  # 授权完成即激活+自动领取，入池即吃满活动
-    _schedule_install(account)  # 按账号安装序（幂等；apiKey 账号同样安装）
     _schedule_login_followup(account, flow, access_token if zcode_jwt else None)
     logs.info("oauth", f"授权成功入池 {account.name} ({account.id}) mode={account.mode}")
     return {"status": "ready", "account": account.public_view()}

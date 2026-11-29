@@ -1612,11 +1612,13 @@ async def _try_account(req_id, account, body, incoming_headers, plan_channel,
                             # 「风控后换设备重生」自动化：升级禁用即换发全新设备
                             # （新 SKU + 新 device_mid），后台补跑安装序；账号重新
                             # 启用时已是全新身份（billing/claim 头同源跟随档案）
-                            from ..fingerprint import profile_for, rotate
+                            from ..fingerprint import profile_for, rotate, used_shapes
                             from ..install import schedule_install
 
                             old_mid = profile_for(account).device_mid[:8]
-                            rotate(account)
+                            # 风控自动换发同样避开他号形状（与 admin rotate 同防线，
+                            # 2.7.86 review F3）
+                            rotate(account, avoid=used_shapes(exclude_id=account.id))
                             account.installed_at = None
                             schedule_install(account)
                             logs.warn(

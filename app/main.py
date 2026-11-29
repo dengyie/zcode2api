@@ -45,13 +45,32 @@ def _display_host() -> str:
 
 
 def _backfill_fingerprints() -> list:
-    """启动时给无指纹或非桌面 SKU（旧版宿主机克隆）的存量账号换发生成档案。
+    """启动时给无指纹、非桌面 SKU（旧版宿主机克隆）或 locale↔出口地区发散的
+    存量账号换发生成档案。
 
+    发散检查（2.7.86 review F2）：listeners 供给期入池的账号语言时区全域随机
+    （listener URL 无地区元数据），供给切 TP 后 ja-JP 档案配 us-west 出口 =
+    结构性矛盾。反向映射 locale → region_tag 与 egress_region_hint 比对，
+    不一致即换发（清 installed_at 重跑安装序——新档案的日活键才有效）。
     换机后清 installed_at，由 lifespan 补跑按账号安装序（新 device_mid 需要
     自己的 app_launch / app_daily_active）。返回被替换的账号列表。
     """
-    from .fingerprint import DeviceProfile, is_generated_sku, profile_for
+    import uuid as _uuid
+
+    from .fingerprint import (
+        _REGION_LOCALES,
+        DeviceProfile,
+        egress_region_hint,
+        is_generated_sku,
+    )
     from .store import store
+
+    def _locale_region(profile: DeviceProfile) -> str | None:
+        """语言/时区 → region_tag 反查（未收录组合返回 None 不触发换发）。"""
+        for region, candidates in _REGION_LOCALES.items():
+            if (profile.language, profile.timezone) in candidates:
+                return region
+        return None
 
     replaced = []
     for account in store.list_accounts():
@@ -66,14 +85,22 @@ def _backfill_fingerprints() -> list:
                     language=fp["language"], timezone=fp["timezone"], screen=fp["screen"],
                     device_mid=fp["device_mid"],
                 )
+                _uuid.UUID(fp["device_mid"])  # 非法 MID 一并换发（review F6）
             except (KeyError, TypeError, ValueError):
                 needs = True
             else:
                 needs = not is_generated_sku(profile)
+                if not needs:
+                    # locale↔出口发散：仅当档案地区可判定且出口地区可判定时比对
+                    fp_region = _locale_region(profile)
+                    eg_region = egress_region_hint(account)
+                    if fp_region and eg_region and fp_region != eg_region:
+                        needs = True
         if needs:
             account.fingerprint = None
             account.installed_at = None
-            profile_for(account)
+            # 不先 profile_for——否则指纹已分配，_assign_fingerprint 的
+            # avoid 形状互异与出口地区对齐路径被跳过（2.7.86 review）
             store._assign_fingerprint(account)
             store.update_account(account)
             replaced.append(account)
