@@ -24,6 +24,7 @@ errors 列表留痕（安装仿真不影响主服务，与官方「配置拉取�
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import httpx
@@ -31,6 +32,35 @@ import httpx
 from . import constants, egress, logs, settings, telemetry
 
 _CLIENT_TIMEOUT = 15
+
+# 瞬态出口故障重试梯子（2.7.88 根修）：TP 服务端 failover 实证 ~78s
+# （tarnumber02 01:17–01:18 绑定指向死节点 → 01:18:39 TP 换绑后同一出口
+# 自愈）。claim 链 (2,4,8,15)=29s 梯子同一窗口 4 连败实证不够；安装序是
+# 一次性身份链（失败 = 「未激活设备」矛盾形态），必须覆盖到 failover 完成。
+# 非 TransportError（业务应答/参数错）不重试。
+_TRANSIENT_WAIT_S: tuple[int, ...] = (5, 15, 30)
+_sleep = asyncio.sleep  # 测试注入点
+
+
+async def _retry_transient(label: str, fn, *,
+                           waits: tuple[int, ...] = _TRANSIENT_WAIT_S):
+    """对 fn() 做瞬态网络重试：httpx.TransportError 按 waits 阶梯重试。
+
+    TP 网关 relay 正常但账号绑定可瞬态指向死节点（服务端 failover ~78s 内
+    自愈），安装序/激活事件是官方首启模拟链的关键一步——重试到覆盖 failover
+    窗口，而不是留痕失败等下次启动兜底。业务型异常原样抛出。
+    """
+    for attempt in range(1 + len(waits)):
+        try:
+            return await fn()
+        except httpx.TransportError as err:
+            if attempt >= len(waits):
+                raise
+            wait = waits[attempt]
+            logs.warn("install",
+                      f"{label} 瞬态网络错误（{type(err).__name__}），"
+                      f"{wait}s 后重试（{attempt}/{len(waits)}）")
+            await _sleep(wait)
 
 
 async def _fetch_client_configs(proxy: str | None = None) -> dict:
@@ -89,17 +119,23 @@ async def run_install_sequence_for_account(account) -> dict:
     profile = profile_for(account)
     user_id = jwt_user_id(account) or ""
 
+    proxy = egress.account_proxy(account)
     try:
-        await _fetch_client_configs(proxy=egress.account_proxy(account))
+        await _retry_transient(
+            f"账号 {account.name} client/configs",
+            lambda: _fetch_client_configs(proxy=proxy))
         result["configs_fetched"] = True
     except (httpx.HTTPError, RuntimeError, ValueError) as err:
         result["errors"].append(f"client/configs 失败: {err}")
 
     for element in constants.ACTIVATION_ELEMENTS:
         try:
-            await telemetry.post_activation_event(profile, user_id, element,
-                                                  timeout=_CLIENT_TIMEOUT,
-                                                  proxy=egress.account_proxy(account))
+            await _retry_transient(
+                f"账号 {account.name} 激活事件 {element}",
+                lambda el=element: telemetry.post_activation_event(
+                    profile, user_id, el,
+                    timeout=_CLIENT_TIMEOUT,
+                    proxy=proxy))
             result["events_reported"].append(element)
         except (httpx.HTTPError, RuntimeError) as err:
             result["errors"].append(str(err))
@@ -143,7 +179,8 @@ async def run_install_sequence() -> dict:
     )
 
     try:
-        configs = await _fetch_client_configs()
+        configs = await _retry_transient(
+            "进程级 client/configs", lambda: _fetch_client_configs())
         result["configs_fetched"] = True
         result["captcha_enabled"] = _captcha_enabled(configs)
     except (httpx.HTTPError, RuntimeError, ValueError) as err:
@@ -151,8 +188,10 @@ async def run_install_sequence() -> dict:
 
     for element in constants.ACTIVATION_ELEMENTS:
         try:
-            await telemetry.post_activation_event(profile, "", element,
-                                                  timeout=_CLIENT_TIMEOUT)
+            await _retry_transient(
+                f"进程级激活事件 {element}",
+                lambda el=element: telemetry.post_activation_event(
+                    profile, "", el, timeout=_CLIENT_TIMEOUT))
             result["events_reported"].append(element)
         except (httpx.HTTPError, RuntimeError) as err:
             result["errors"].append(str(err))

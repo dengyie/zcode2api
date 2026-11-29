@@ -265,3 +265,77 @@ class TestPendingInstallRetries:
 
         assert main._schedule_pending_installs() == 0
         assert scheduled == []
+
+
+# ── 安装序瞬态重试（2.7.88 根修：覆盖 TP failover ~78s 窗口）─────────────────
+class TestInstallTransientRetry:
+    def test_transient_then_success(self, monkeypatch):
+        import httpx
+
+        from app import install
+
+        calls = {"n": 0}
+        waits_seen: list[int] = []
+
+        async def fake_sleep(seconds):
+            waits_seen.append(seconds)
+
+        async def flaky():
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise httpx.ConnectError("")
+            return "ok"
+
+        monkeypatch.setattr(install, "_sleep", fake_sleep)
+        result = _run_sync(install._retry_transient("t", flaky, waits=(5, 15)))
+
+        assert result == "ok"
+        assert calls["n"] == 3
+        assert waits_seen == [5, 15]
+
+    def test_persistent_transient_raises_after_ladder(self, monkeypatch):
+        import httpx
+        import pytest as _pytest
+
+        from app import install
+
+        calls = {"n": 0}
+
+        async def always_fail():
+            calls["n"] += 1
+            raise httpx.ConnectError("")
+
+        monkeypatch.setattr(install, "_sleep", _noop_sleep)
+
+        with _pytest.raises(httpx.ConnectError):
+            _run_sync(install._retry_transient("t", always_fail, waits=(0, 0)))
+
+        assert calls["n"] == 3  # 1 首发 + 2 重试
+
+    def test_business_error_not_retried(self, monkeypatch):
+        import pytest as _pytest
+
+        from app import install
+
+        calls = {"n": 0}
+
+        async def business_error():
+            calls["n"] += 1
+            raise ValueError("业务应答")
+
+        monkeypatch.setattr(install, "_sleep", _noop_sleep)
+
+        with _pytest.raises(ValueError):
+            _run_sync(install._retry_transient("t", business_error, waits=(0, 0)))
+
+        assert calls["n"] == 1  # 业务错误不重试
+
+
+def _run_sync(coro):
+    import asyncio
+
+    return asyncio.run(coro)
+
+
+async def _noop_sleep(_seconds):
+    return None
