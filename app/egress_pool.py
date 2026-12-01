@@ -974,6 +974,21 @@ class TetherPoolEgress:
         finally:
             self._inflight.discard(asyncio.current_task())
 
+    def _dispatch(self, check, accounts) -> None:
+        """本轮健康检查有界派发：同时在飞的探针数封顶
+        TP_HEALTH_CONCURRENCY，其余排队（2026-11-30 生产实证：listeners 模式
+        ~320 账号同秒全量派发 → 到 relay 的 324 条连接同飞、堵 ~45s 后 253
+        账号同秒齐判失败连环冷却；每只在飞探针 ~3MB 堆不随 close 归还）。
+        外包 task 持强引用入 _inflight，内层 check 照旧 finally 自弃。"""
+        sem = asyncio.Semaphore(settings.TP_HEALTH_CONCURRENCY)
+
+        async def _probe(account) -> None:
+            async with sem:
+                await check(account)
+
+        for account in accounts:
+            self._inflight.add(asyncio.create_task(_probe(account)))
+
     async def _loop(self) -> None:
         from . import logs
         from .store import store
@@ -1015,9 +1030,7 @@ class TetherPoolEgress:
                                     settings.TP_HEALTH_FAIL_THRESHOLD)
                                 self._probe_fail_streak[account.id] = streak
                             continue
-                    for account in accounts:
-                        task = asyncio.create_task(self._check_account(account))
-                        self._inflight.add(task)
+                    self._dispatch(self._check_account, accounts)
                 elif settings.EGRESS_SUPPLY == "listeners":
                     # listener 出口逐账号探活（2.7.69）：TP 网关形态残留的
                     # egress 不在此列（不是 listener，别拿 TP 探针口径误判）
@@ -1026,9 +1039,7 @@ class TetherPoolEgress:
                                 and not egress.is_tp_gateway_url(a.egress)]
                     if not accounts:
                         continue
-                    for account in accounts:
-                        task = asyncio.create_task(self._check_listener(account))
-                        self._inflight.add(task)
+                    self._dispatch(self._check_listener, accounts)
                 else:
                     continue
                 # 任务自持引用（_inflight + finally discard），本轮立即返回；
