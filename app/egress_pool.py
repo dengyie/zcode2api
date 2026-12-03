@@ -29,7 +29,11 @@ from . import constants, egress, settings
 from .models import PROVIDERS, Status
 
 _NOPROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-_PROBE_BODY = json.dumps({"model": "GLM-5.3-Flash", "max_tokens": 16,
+# 探针 model 锚可用型号表（2.7.93 review 收尾：字面量 "GLM-5.3-Flash" 在上游
+# 改名时——2.7.79 旗舰 5.3→5.4 同款风险——会静默过期；health_once 只认
+# JSON-APP 形态不看 status，过期 model 不会破坏健康判定，但锚定后改名只改
+# constants 一处，探针继续覆盖真实模型路由面）
+_PROBE_BODY = json.dumps({"model": constants.AVAILABLE_MODELS[0], "max_tokens": 16,
                           "messages": [{"role": "user", "content": "hi"}]})
 
 

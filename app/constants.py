@@ -197,7 +197,6 @@ USER_AGENT = f"ZCode/{CLIENT_APP_VERSION}"
 # Start Plan messages 的 UA 后缀（官方 anthropic SDK 形状，billing 族不带）：
 # Magpie packages/zcode/index.mjs startHeaders UA = "ZCode/{ver} ai-sdk/anthropic/3.0.81"
 ANTHROPIC_SDK_UA = "ai-sdk/anthropic/3.0.81"
-X_ZCODE_APP_VERSION = CLIENT_APP_VERSION
 X_ZCODE_AGENT = "glm"
 
 
@@ -222,8 +221,8 @@ def client_app_version() -> str:
 
     2026-11-29 review P2：此前三个 builder 各读不同快照——identity 读
     CLIENT_APP_VERSION、agent 回退通道读 X_ZCODE_APP_VERSION 别名、quota
-    读 BILLING_APP_VERSION。X_ZCODE_APP_VERSION 是模块级别名，任何绕过
-    set_active_version 的直接重赋值都会让它与 UA 漂移；统一走本函数。
+    读 BILLING_APP_VERSION。统一走本函数；X_ZCODE_APP_VERSION write-only
+    别名已随 2.7.93 删除（无生产读者）。
     """
     return CLIENT_APP_VERSION
 
@@ -249,7 +248,7 @@ def set_active_version(new_version: str) -> str:
     billing 族无正文锁、且上游按版本分流活动投放（<3.18.2 零投放），
     跟随 messages 钳制会把 billing 版本打回 3.17.2 丢投放。
     """
-    global CLIENT_APP_VERSION, USER_AGENT, X_ZCODE_APP_VERSION, CLIENT_CONFIGS_QUERY
+    global CLIENT_APP_VERSION, USER_AGENT, CLIENT_CONFIGS_QUERY
     v = str(new_version or "").strip().lstrip("vV").strip()
     if not v:
         return CLIENT_APP_VERSION
@@ -257,7 +256,6 @@ def set_active_version(new_version: str) -> str:
         v = PROMPT_ALIGNED_VERSION
     CLIENT_APP_VERSION = v
     USER_AGENT = f"ZCode/{v}"
-    X_ZCODE_APP_VERSION = v
     CLIENT_CONFIGS_QUERY = f"app_version={v}"
     try:
         from . import settings

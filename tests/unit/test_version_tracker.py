@@ -217,6 +217,8 @@ async def test_tracker_check_and_sync_manual_only(fresh_app, monkeypatch):
         # messages 伪装版本未被自动修改，billing 已跟随
         assert constants.CLIENT_APP_VERSION == orig
         assert constants.BILLING_APP_VERSION == "4.2.0"
+        # 探针通过（无号视为通过）→ 验证版落库（2.7.93 P2 根修）
+        assert fresh_app.get_setting("zcode_billing_active_version") == "4.2.0"
     finally:
         constants.set_active_version(orig)
 
@@ -224,7 +226,8 @@ async def test_tracker_check_and_sync_manual_only(fresh_app, monkeypatch):
 def test_tracker_init_from_store_respects_prompt_lock(fresh_app):
     """缓存里比提示词新的版本不能直接顶上来（正文锁同样约束启动恢复）。
 
-    billing 链不受正文锁约束：init 恢复阶段即跟随缓存最新版（2026-11-21 定案）。
+    billing 链恢复只认「探针验证过」的版本（2.7.93 P2 根修）：缓存 latest
+    无验证记录时不顶版本，防止探针拒绝的坏版本在重启后无探针复活。
     """
     tracker = VersionTracker()
     orig = constants.CLIENT_APP_VERSION
@@ -238,14 +241,59 @@ def test_tracker_init_from_store_respects_prompt_lock(fresh_app):
         )
         tracker.init_from_store()
         assert constants.CLIENT_APP_VERSION == orig
-        # billing 无正文锁：重启即跟随缓存最新版，不等下一轮 manifest 轮询
-        assert constants.BILLING_APP_VERSION == "3.19.0"
+        # latest 无验证记录 → billing 保持基线，待轮询探针裁决
+        assert constants.BILLING_APP_VERSION == billing_orig
         # 最新版本信息仍恢复（后台展示更新日志）
         assert tracker.latest_info is not None
         assert tracker.latest_info.version == "3.19.0"
     finally:
         constants.set_active_version(orig)
         constants.BILLING_APP_VERSION = billing_orig
+
+
+def test_tracker_init_from_store_restores_probe_verified_billing(fresh_app):
+    """重启恢复不变量（2.7.93 P2 根修回归）：探针拒绝回滚后，坏版本不得
+    经缓存复活；最后验证通过的版本必须恢复。
+
+    场景：latest=4.3.0（官方最新，探针拒绝未落库），验证版=4.2.0 →
+    恢复 4.2.0 而非 4.3.0；反之无验证记录时保持基线。
+    """
+    tracker = VersionTracker()
+    billing_orig = constants.BILLING_APP_VERSION
+    try:
+        fresh_app.set_setting("zcode_latest_version", "4.3.0")
+        fresh_app.set_setting("zcode_billing_active_version", "4.2.0")
+        tracker.init_from_store()
+        assert constants.BILLING_APP_VERSION == "4.2.0"
+
+        # 坏版本场景：探针拒绝 → active 落库停在 4.2.0，latest 已写 4.3.0。
+        # 模拟「重启 + 人工把基线回拨」后的恢复：active(4.2.0) 不新于基线
+        # 时不顶版本（恢复只做跟随，不做降级——降级走 env kill-switch）。
+        constants.BILLING_APP_VERSION = "4.2.0"
+        tracker.init_from_store()
+        assert constants.BILLING_APP_VERSION == "4.2.0"
+    finally:
+        constants.BILLING_APP_VERSION = billing_orig
+
+
+def test_tracker_init_from_store_billing_normalizes_v_prefix(fresh_app):
+    """恢复链路对 store 旧值做 v/V 前缀防御（2.7.93 P3 规范化收口）。"""
+    tracker = VersionTracker()
+    billing_orig = constants.BILLING_APP_VERSION
+    try:
+        fresh_app.set_setting("zcode_billing_active_version", " v4.2.0 ")
+        tracker.init_from_store()
+        assert constants.BILLING_APP_VERSION == "4.2.0"
+    finally:
+        constants.BILLING_APP_VERSION = billing_orig
+
+
+def test_parse_manifest_strips_v_prefix():
+    """parse 层规范化单点（2.7.93 P3）：manifest version 带 v 前缀不得穿透
+    到 billing 直赋链路（UA "ZCode/v4.x" = 指纹漂移）。"""
+    info = parse_manifest("version: v4.3.0\nreleaseName: Release v4.3.0\n")
+    assert info is not None
+    assert info.version == "4.3.0"
 
 
 def test_tracker_init_from_store_applies_aligned_version(fresh_app):
@@ -338,6 +386,8 @@ async def test_probe_passes_when_preview_ok(fresh_app, monkeypatch):
         res = await tracker.check_and_sync()
         assert res["billing_updated"] is True
         assert constants.BILLING_APP_VERSION == "3.19.0"
+        # 探针通过 → 验证版落库（2.7.93 P2：重启恢复的数据源）
+        assert fresh_app.get_setting("zcode_billing_active_version") == "3.19.0"
     finally:
         constants.BILLING_APP_VERSION = billing_orig
 
@@ -362,6 +412,8 @@ async def test_probe_rollback_on_upstream_reject(fresh_app, monkeypatch):
         res = await tracker.check_and_sync()
         assert res["billing_updated"] is False
         assert constants.BILLING_APP_VERSION == billing_orig
+        # 探针拒绝版不得落库验证版（2.7.93 P2：防重启后无探针复活坏版本）
+        assert fresh_app.get_setting("zcode_billing_active_version") is None
     finally:
         constants.BILLING_APP_VERSION = billing_orig
 

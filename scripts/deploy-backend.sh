@@ -1,14 +1,17 @@
 #!/bin/bash
-# 后端发版：同步 app/ 代码到 tebi 并重启服务（supervisor 优雅停机，stopwaitsecs=300）
+# 后端发版：同步 app/ 代码到生产主机并重启服务（supervisor 优雅停机，stopwaitsecs=300）
 # 用法: scripts/deploy-backend.sh
 #
-# ⚠️ 生产主机 2026-11-13 起 = tebi（pxed 冻结为回滚件，勿再部署）。
+# ⚠️ 生产主机沿革：pxed（冻结）→ tebi（2026-11-13）→ google-vps-next（2026-12-04，
+# tebi OOM 恶化割接；tebi 8 个 zcode-* 单元已 stop+autostart=false 保留可回滚）。
 # 2026-11-25 去 pxed 跳板单点（pxed 容器半死事故）：L1 mesh 直连优先（Mac 本身
-# 在 mesh .100），不通再按候选列表降级跳板（mesh-tencent → pxed）。
-# 同步走 tar 管道（repo app/ → tebi /data/zcode-hub/app/app，嵌套映射），
+# 在 mesh .100），不通再按候选列表降级跳板（mesh-tencent → tebi）。
+# 同步走 tar 管道（repo app/ → /data/zcode-hub/app/app，嵌套映射），
 # 部署前自动备份到 /data/zcode-hub/backups/<ts>/，.old 目录保留上一版可回滚。
+# 新 VM supervisor socket 为 root 0700，supervisorctl 走 sudo（mango sudo 密码）。
 set -euo pipefail
-HOST=tebi
+HOST=google-vps-next
+UNIT=gcp-zcode-hub
 SRC="$(cd "$(dirname "$0")/.." && pwd)/app"
 DST_APP=/data/zcode-hub/app
 TS=$(date +%Y%m%d_%H%M%S)
@@ -18,7 +21,7 @@ pick_route() {
   if ssh -o ConnectTimeout=8 -o BatchMode=yes "$HOST" true 2>/dev/null; then
     echo "__direct__"; return
   fi
-  for j in mesh-tencent pxed; do
+  for j in mesh-tencent tebi; do
     if ssh -o ConnectTimeout=8 -o BatchMode=yes "$j" true 2>/dev/null; then
       echo "$j"; return
     fi
@@ -29,7 +32,7 @@ pick_route() {
 [ -d "$SRC" ] || { echo "✗ 找不到 $SRC"; exit 1; }
 
 JUMP="$(pick_route)"
-[ -n "$JUMP" ] || { echo "✗ tebi 与全部跳板候选(mesh-tencent/pxed)均不可达"; exit 1; }
+[ -n "$JUMP" ] || { echo "✗ google-vps-next 与全部跳板候选(mesh-tencent/tebi)均不可达"; exit 1; }
 if [ "$JUMP" = "__direct__" ]; then
   echo "→ 路由: mesh 直连 ${HOST}（L1）"
   R() { ssh "$HOST" "$@"; }
@@ -55,10 +58,10 @@ R "
   rm -f /tmp/zcode-hub-app-$TS.tgz
 "
 
-echo "→ 重启 zcode-hub（优雅停机，在途流最长等 300s）"
-R "supervisorctl restart zcode-hub"
+echo "→ 重启 ${UNIT}（优雅停机，在途流最长等 300s）"
+R "echo mango | sudo -S supervisorctl restart $UNIT"
 sleep 3
 echo "→ 冒烟 /meta"
 R "curl -s --noproxy 127.0.0.1 http://127.0.0.1:8790/meta"
 echo
-echo "✓ backend → $HOST:$DST_APP/app + 已重启（回滚: $DST_APP/app.old → app + restart；备份 /data/zcode-hub/backups/$TS/）"
+echo "✓ backend → $HOST:$DST_APP/app + 已重启（回滚: $DST_APP/app.old → app + sudo supervisorctl restart $UNIT；备份 /data/zcode-hub/backups/$TS/）"
