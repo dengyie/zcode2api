@@ -132,11 +132,16 @@ POST billing/claim     → 头: Bearer JWT + 验证码头 + X-Device-Mid + X-ZCo
 前置: identity.appVersion ≥ 活动要求的最低客户端版本（否则 ineligible）
 ```
 
-版本口径（单一真相源 `app/constants.py`）：`CLIENT_APP_VERSION="3.14.4"`（官方客户端
-现行版实证：ZCode.exe 注册表 DisplayVersion 3.14.4（2026-10-02 本机实测；前值 3.14.3.7762，构建 2026-09-22）；
-zcode-switch Windows 路径读注册表本机真实版同值。**活动投放按最低客户端版本门槛
-（见上「前置」行），官方升版后钉旧版会 preview 恒空 ineligible——升版先改此常量**）；
-无账号路径的 `CLIENT_PLATFORM="darwin-arm64"`（asar `TH()` = `process.platform-process.arch`）。
+版本口径（单一真相源 `app/constants.py`，2026-12-03 双链拆分后口径）：messages 链锁
+`PROMPT_ALIGNED_VERSION`（现 4.1.2，随 `zcode_system.json` 正文走，`set_active_version`
+钳制——头新于正文即 405/3012）；**领取链走 `BILLING_APP_VERSION`**（历史钉值 3.18.2 起步，
+上游按版本分流活动投放，<3.18.2 marketing/touch 零投放——WEEKEND BUILD wk-1120 二分实锤），
+由 version_tracker 自动跟随官方最新 stable 并以实弹 preview 探针验收（上游拒绝自动回滚），
+`ZCODE_BILLING_APP_VERSION` env 钉值即 kill-switch。活动投放按最低客户端版本门槛
+（见上「前置」行）——仅跟随中断（探针回滚/钉值/官方新版高于探针基线未过窗）才会
+ineligible，正常情况无需手动改任何常量（2026-10-02 旧口径「升版先改 CLIENT 常量」已随
+双链拆分作废，照改不生效）。
+无账号路径的 `CLIENT_PLATFORM="darwin-arm64"`（asar `TH()` = `process.platform-arch`）。
 有账号时 `X-Platform` / preview `platform` 跟该号 DeviceProfile 走（成套桌面 SKU，一号一台），禁止再盖成全局 darwin-arm64。
 `USER_AGENT` / `X-ZCode-App-Version` / configs 查询串全部引用版本常量。
 

@@ -25,13 +25,24 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import egress, settings
+from . import constants, egress, settings
 from .models import PROVIDERS, Status
 
 _NOPROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _PROBE_BODY = json.dumps({"model": "GLM-5.3-Flash", "max_tokens": 16,
                           "messages": [{"role": "user", "content": "hi"}]})
-_PROBE_HEADERS = {"Content-Type": "application/json", "User-Agent": "ZCode/3.17.2"}
+
+
+def _probe_headers() -> dict[str, str]:
+    """Plan 通道探针头：UA 锚 messages 链版本真相源。
+
+    2026-12-03 review 收尾：原模块级 _PROBE_HEADERS 钉 ZCode/3.17.2 字面量，
+    全仓抬 4.1.2 后成为向 Plan 端点（settings.UPSTREAM zai + 账号真实 JWT）
+    自报旧版本的唯一残留点，违背 2.7.85 版本头单一真相源收口——改动态取值。
+    （探针以 3012 JSON 为健康信号，旧 UA 不影响判定，属指纹卫生债。）
+    """
+    return {"Content-Type": "application/json",
+            "User-Agent": f"ZCode/{constants.client_app_version()}"}
 
 
 def _tp_headers() -> dict[str, str]:
@@ -84,7 +95,7 @@ def _alicdn_fetch(proxy_url: str, timeout: float,
     try:
         req = urllib.request.Request(
             ALICDN_PROBE_URL, method="GET",
-            headers={"User-Agent": "ZCode/3.17.2"})
+            headers={"User-Agent": f"ZCode/{constants.client_app_version()}"})
         # 总时长硬上限（2026-11-22 review P2 根修）：socket timeout 是 per-op
         # 语义，慢滴流（劣化/劫持路由按 1KB/s 滴整文件）可把单次验收拉到
         # 无界——账号锁被长期持有、放大 stop() 收口压力。deadline 取 timeout
@@ -841,7 +852,7 @@ class TetherPoolEgress:
         混淆（前者换节点，后者 TP 隔离）。"""
         import httpx
 
-        headers = {"Authorization": "Bearer " + jwt, **_PROBE_HEADERS}
+        headers = {"Authorization": "Bearer " + jwt, **_probe_headers()}
         url = settings.UPSTREAM.get("zai")
         try:
             async with httpx.AsyncClient(timeout=40, proxy=proxy_url,

@@ -1,7 +1,8 @@
 """请求体变换 —— anthropic 通道上的「官方 ZCode 客户端形态」变换集。
 
 system 三块 + 日期轮 + cache_control + metadata.user_id 的构造形态，逐字节
-对齐 Magpie packages/zcode/index.mjs 的 dress()（ZCode 3.17.2，见 zcode_system.json）：
+对齐 Magpie packages/zcode/index.mjs 的 dress()（文本形态沿革见 zcode_system.json，
+现为 ZCode 4.x 形态，正文锁 PROMPT_ALIGNED_VERSION）：
   1. system 身份块：严格三块（cliPrefix / stableSections / dynamic），客户端
      自身 system 文本只许并入末块。网关做内容审查，缺官方块或多出第 4 块会被
      拒为 405 3012 "unusual activity"；11-03 起上游对 body 文本锁版本，前两块
@@ -27,11 +28,13 @@ from pathlib import Path
 
 from . import constants, logs
 
-# ── ZCode 官方 client 提示词（3.17.2，逐字节移植自 Magpie packages/zcode/prompt.mjs）──
+# ── ZCode 官方 client 提示词（现锁 ZCode 4.1.2 形态；源流见下方出处与 constants.PROMPT_ALIGNED_VERSION）──
 # 结构：{cliPrefix, stableSections[2], dynamicBehavior, sessionGuidance,
 #        contextManagement, poweredBy, environment{...}, context{...}}。
 # 出处：ZCode 3.17.2 源码（zai-org/ZCode@a9fe401）经 Magpie plugins 仓库
-# packages/zcode/prompt.mjs 归档，start.test.mjs 对其逐段做 SHA-256 前 16 hex 校验。
+# packages/zcode/prompt.mjs 归档，start.test.mjs 对其逐段做 SHA-256 前 16 hex 校验；
+# 2026-11-28 起直接从本机官方引擎 zcode.cjs 提取对齐（4.0.0 / 4.1.2 文本与
+# Magpie 归档逐字一致，2.7.82 / 2.7.91 两次抬版实证）。
 _PROMPT_JSON = Path(__file__).with_name("zcode_system.json")
 try:
     _ZCODE_PROMPT: dict = json.loads(_PROMPT_JSON.read_text("utf-8"))
