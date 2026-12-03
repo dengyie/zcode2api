@@ -65,7 +65,12 @@ OAUTH_CLI_POLL_PATH = "/api/v1/oauth/cli/poll"   # + /{flow_id}
 # 活跃版本永远不得越过此值——头比正文新就是 405/3012，比"落后一点"更致命。
 # 自动同步 / 手动设置统一由 set_active_version 钳制；真正升级 ZCode 版本时，
 # 先移植 Magpie prompt.mjs 文本进 zcode_system.json，再同步抬高此常量。
-PROMPT_ALIGNED_VERSION = "4.0.0"
+# 2026-12-03：4.0.0 → 4.1.2（官方 manifest + 本机 ZCode.app 4.1.2 双证）。
+# 4.1.2 全部分段文本经本机引擎 zcode.cjs 逐字提取比对 = 与 4.0.0 完全一致
+# （identity/harness/dynamic/context/finishing/memory/desktop(no-GenUI)/
+# environment/date/poweredBy 均未变），zcode_system.json 无需改动、直接抬版。
+# 前值 4.0.0（2026-11-28）、3.17.2（2026-11-03 跟进）、3.16.3（2026-10-29）。
+PROMPT_ALIGNED_VERSION = "4.1.2"
 DEFAULT_CLIENT_APP_VERSION = PROMPT_ALIGNED_VERSION
 CLIENT_APP_VERSION = DEFAULT_CLIENT_APP_VERSION
 CLIENT_PLATFORM = "darwin-arm64"  # asar TH() = process.platform-arch，服务端固定伪装
