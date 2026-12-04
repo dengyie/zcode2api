@@ -1,0 +1,11 @@
+# 求解机 venv 依赖锁（与冻结的 /data/zcode-hub/venv 逐版本一致，2026-12-05 实读 pip freeze）
+playwright==1.65.2
+greenlet==3.5.6
+loguru==0.8.0
+numpy==2.4.6
+opencv-python-headless==5.0.0.93
+psutil==7.2.2
+typing_extensions==4.16.0
+# slidex 0.13.3 不在 PyPI（同名包是别的东西）：本地 wheel 存在求解机
+# /personal/zcode-captcha-solver/wheels/，sha256 见下（direct_url.json 实读）
+slidex @ file:///personal/zcode-captcha-solver/wheels/slidex-0.13.3-py3-none-any.whl#sha256=f4625916281bd635f3f3b597d2763d4bb6a1173e03f668a2685c37831995923e

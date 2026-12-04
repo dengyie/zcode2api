@@ -20,7 +20,7 @@ import time
 import httpx
 
 from . import constants, egress, logs, settings
-from .captcha import CaptchaSolveError, captcha_manager
+from .captcha import CaptchaSolveError, captcha_manager, is_solver_infra_failure
 from .models import Account, Status
 
 
@@ -200,6 +200,20 @@ def extract_plans_from_marketing_deliveries(deliveries: list) -> list[dict]:
     return plans
 
 
+def _marketing_touch_headers(account: Account) -> dict:
+    """marketing/touch 族请求头：X-Client-Language 取 App 界面语言。
+
+    官方 createMarketingTouchService 对这条端点逐请求显式覆写该头（zod enum
+    校验的 App 语言集），其余 billing 族端点才是系统语言——hub 的 profile.language
+    是按系统语言出的值，en-GB/de-DE/en-SG 这类档案直接带到 touch 上就是官方不会
+    发的形态（constants.marketing_locale 注释，2026-12-05）。"""
+    from .quota import _auth_headers
+
+    headers = _auth_headers(account)
+    headers["X-Client-Language"] = constants.marketing_locale(headers.get("X-Client-Language"))
+    return headers
+
+
 async def fetch_marketing_touch_plans(
     account: Account,
     *,
@@ -210,12 +224,10 @@ async def fetch_marketing_touch_plans(
     默认失败时仅记录并返回空列表；若 raise_on_egress=True 且失败为出口网络
     故障（ClaimError.egress_failure=True），则向上抛出供上层触发出口换绑重探。
     """
-    from .quota import _auth_headers
-
     try:
         body = await _billing_request(
             account, "GET", settings.ZCODE_MARKETING_TOUCH_URL,
-            headers=_auth_headers(account),
+            headers=_marketing_touch_headers(account),
             params={"seq": "0"},
         )
     except ClaimError as err:
@@ -243,14 +255,13 @@ async def report_marketing_touch_action(
     cid = (campaign_id or "").strip()
     if not cid:
         return False
-    from .quota import _auth_headers
 
     try:
         body = await _billing_request(
             account,
             "POST",
             settings.ZCODE_MARKETING_TOUCH_ACTION_URL,
-            headers=_auth_headers(account),
+            headers=_marketing_touch_headers(account),
             json={"campaign_id": cid, "action_type": action_type},
         )
         return _business_code(body) == 0
@@ -761,8 +772,10 @@ def _is_egress_reputation_failure(err: Exception) -> bool:
             text = str(err).lower()
             return any(m.lower() in text for m in constants.RISK_CONTROL_MARKERS)
         return False
-    # captcha_manager.get_verify_param 抛的求解失败：出口不通/节点被阿里云拒
-    return isinstance(err, CaptchaSolveError)
+    # captcha_manager.get_verify_param 抛的求解失败：出口不通/节点被阿里云拒。
+    # 求解机基础设施级失败（忙 / 拒绝 / 失联）除外——与 IP 无关，换绑 + ban
+    # 只会在求解机故障期间把全池健康节点 ban 光（2026-12-05）。
+    return isinstance(err, CaptchaSolveError) and not is_solver_infra_failure(err)
 
 
 async def _rebalance_for_claim(account: Account, reason: str, *,
@@ -1149,21 +1162,95 @@ class ClaimRoundManager:
         return (24 - frac + min(hours)) * 3600  # 今天窗口已过 → 明天第一个窗口
 
     @classmethod
-    def _next_wait(cls, interval: int, hours: list[int], now: float | None = None) -> float:
+    def _next_wait(cls, interval: int, hours: list[int], now: float | None = None,
+                   burst_interval: int | None = None,
+                   burst_window: int | None = None,
+                   burst_hours: list[int] | None = None) -> float:
         """下一次唤醒秒数。
 
-        interval<=0：关闭态 30s 回看设置（随时可启用）；
-        无窗口：interval 节拍；有窗口：窗口内 interval 节拍，窗口外最迟 30min
-        回看一次设置、并在窗口开始时准时醒来（19:00 放量即领，不空转一天）。
+        interval<=0：关闭态 30s 回看设置（随时可启用）。
+        有窗口：窗口外最迟 30min 回看一次设置、并在窗口开始时准时醒来（19:00
+        放量即领，不空转一天）；窗口内 interval 节拍，连续窗口小时对齐到下一个整点。
+        无窗口（全天）：interval 节拍，仅在加密小时前对齐整点。
+        burst_* 缺省取 settings（放量窗口加密复查，见 settings.CLAIM_BURST_INTERVAL
+        注释）；显式传 burst_interval=0 关闭。
         """
         if interval <= 0:
             return 30.0
-        if not hours:
-            return float(interval)
         now = now if now is not None else time.time()
-        if cls._in_window(hours, now):
-            return float(interval)
-        return max(30.0, min(1800.0, cls._seconds_until_window(hours, now)))
+        if hours and not cls._in_window(hours, now):
+            return max(30.0, min(1800.0, cls._seconds_until_window(hours, now)))
+        frac = cls._beijing_hour_frac(now)
+        hour_now = int(frac)
+        sec_in_hour = (frac - hour_now) * 3600.0
+        active = cls._burst_hours(hours, burst_interval, burst_window, burst_hours)
+        wait = float(interval)
+        # 整点对齐（2026-12-05）：连续窗口小时的下一轮落在下一个整点，而不是
+        # 「本轮结束后再等 interval」——后者按轮时长逐小时漂移（11-27 实测一轮 39
+        # 分钟，20 点轮要晚到 :39），限量活动整点放量即领就谈不上。全天模式只在
+        # 加密小时前对齐（未开加密时保持原节拍不变）。
+        if interval <= 3600 and ((hour_now + 1) % 24) in (hours if hours else active):
+            wait = min(wait, 3600.0 - sec_in_hour)
+        if hour_now in active:
+            burst = cls._next_burst_wait(sec_in_hour, burst_interval, burst_window)
+            if burst is not None:
+                wait = min(wait, burst)
+        return max(1.0, wait)  # 贴近整点/网格点时防 0 等待自旋
+
+    # ── 放量窗口加密复查（2026-12-05）────────────────────────────────────────
+    # 领取轮每小时整点只跑一遍：整点未放量（11-27 实证 19:00:06–19:03:03 全池
+    # 「无投放」，19:10 起才见投放）或瞬态失败都要等下一小时；而 WEEKEND BUILD
+    # 这类活动 19:00 开领、先到先得（官方 X：while supplies last），等不起。
+    # 开启后在加密小时整点后的窗口期内，按网格加跑复查轮——复用整轮逻辑
+    # （激活上报有每日去重门，不放大；1005 退避/预算/公平序全部照旧）。
+
+    @staticmethod
+    def _burst_params(burst_interval: int | None, burst_window: int | None) -> tuple[int, int]:
+        """(加密间隔, 加密窗口) 秒；间隔 0 = 关闭。None 取 settings（运行期可调）。
+
+        归一：间隔下限 60s（防误配成高频自旋——官方 touch 1 秒内连发第 5 次即
+        429）；窗口夹在 [间隔, 3600]（一个小时内）。
+        """
+        interval = settings.CLAIM_BURST_INTERVAL if burst_interval is None else burst_interval
+        window = settings.CLAIM_BURST_WINDOW if burst_window is None else burst_window
+        if interval <= 0:
+            return 0, 0
+        interval = max(60, int(interval))
+        return interval, max(interval, min(int(window), 3600))
+
+    @classmethod
+    def _burst_hours(cls, hours: list[int], burst_interval: int | None = None,
+                      burst_window: int | None = None,
+                      burst_hours: list[int] | None = None) -> set[int]:
+        """加密复查生效的小时集合（北京时间）；加密关闭 = 空集。
+
+        显式配置（ZCODE_CLAIM_BURST_HOURS）> 窗口小时 > 全天模式缺省 19 点。
+        窗口模式下落在窗口外的小时不生效（_should_run 先挡）。
+        """
+        if not cls._burst_params(burst_interval, burst_window)[0]:
+            return set()
+        if not burst_hours:
+            from .store import _parse_hours
+            burst_hours = _parse_hours(settings.CLAIM_BURST_HOURS)
+        if burst_hours:
+            return set(burst_hours)
+        return set(hours) if hours else {settings.CLAIM_BURST_DEFAULT_HOUR}
+
+    @classmethod
+    def _next_burst_wait(cls, sec_in_hour: float, burst_interval: int | None = None,
+                         burst_window: int | None = None) -> float | None:
+        """本小时内下一个加密复查网格点距现在的秒数；已出加密窗口返回 None。
+
+        网格锚定整点：interval=300 → :05/:10/…，与本轮何时结束无关（轮拖长
+        自然跳过错过的网格点，不会补跑）。
+        """
+        b_interval, b_window = cls._burst_params(burst_interval, burst_window)
+        if not b_interval or sec_in_hour >= b_window:
+            return None
+        # 网格点后 0.5s 内视为「已在该网格点上」排下一格：整点轮瞬间返回（无可领
+        # 账号）时 nxt-sec 会因浮点误差落在 1e-10 量级 → 被下限抬成 1 秒后再空跑一轮。
+        nxt = (int((sec_in_hour + 0.5) // b_interval) + 1) * b_interval
+        return nxt - sec_in_hour if nxt <= b_window else None
 
     def start(self) -> None:
         if self._task is None:

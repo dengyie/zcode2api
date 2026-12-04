@@ -56,7 +56,7 @@ case "$JUMP" in
     R() { ssh -J "$JH" "$HOST" "$@"; }
     ;;
   *)
-    echo "→ 路由: mesh 直连 $JUMP（L1）"
+    echo "→ 路由: mesh 直连 ${JUMP}（L1）"
     R() { ssh "$JUMP" "$@"; }
     ;;
 esac

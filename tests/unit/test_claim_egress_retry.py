@@ -364,6 +364,41 @@ def test_captcha_solve_error_isinstance_not_string_match():
     assert claim._is_egress_reputation_failure(err)
 
 
+def test_solver_infra_failure_is_not_egress_reputation():
+    """求解机忙/拒绝/失联与出口 IP 无关：不得触发换绑 + ban（否则求解机一抖，全池节点被 ban 光）。"""
+    for msg in ("验证码求解失败: REMOTE_BUSY: 求解机忙（{\"ok\": false}）",
+                "验证码求解失败: REMOTE_FATAL: 求解机拒绝 HTTP 401 ...",
+                "验证码求解失败: REMOTE_FATAL: 远程求解未配置（...）",
+                "验证码求解失败: 远程求解服务不可用（ConnectError: ...）",
+                "验证码求解失败: 远程求解服务异常 HTTP 500: ..."):
+        assert not claim._is_egress_reputation_failure(CaptchaSolveError(msg)), msg
+    # 求解机正常工作但未果：仍是出口侧归因（换节点有意义）
+    for msg in ("验证码求解失败: slidex 求解未果（F001）",
+                "验证码求解失败: DEGRADED",
+                "验证码求解失败: 求解进程超时（>240s 被 SIGKILL，归因不可得）"):
+        assert claim._is_egress_reputation_failure(CaptchaSolveError(msg)), msg
+
+
+def test_solver_infra_failure_raises_without_rebalance(monkeypatch, tp_mode):
+    """包装器层：求解机忙 → 原样上抛，不换绑、不 ban（下拍加密复查轮自然重试）。"""
+    acc = _account()
+    err = CaptchaSolveError("验证码求解失败: REMOTE_BUSY: 求解机忙")
+    rebalances: list = []
+
+    async def fake_claim(account, plan_id=None):
+        raise err
+
+    async def fake_rebalance(*args, **kwargs):
+        rebalances.append(args)
+
+    monkeypatch.setattr(claim, "claim", fake_claim)
+    monkeypatch.setattr(claim, "_rebalance_for_claim", fake_rebalance)
+
+    with pytest.raises(CaptchaSolveError) as ei:
+        asyncio.run(claim_with_egress_retry(acc, "plan-x"))
+    assert ei.value is err and rebalances == []
+
+
 def test_acceptance_failure_breaks_plan_loop(monkeypatch, tp_mode):
     """验收失败（CaptchaSolveError 上抛）后本账号不再打第二个套餐（P4 止损）。"""
     from app.claim import auto_claim_all_plans

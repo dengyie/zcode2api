@@ -98,6 +98,33 @@ MARKETING_TOUCH_URL = f"{ZCODE_ORIGIN}{MARKETING_TOUCH_PATH}"
 # 2026-12-04 ZCode 4.1.2 createMarketingTouchService 逆向实证：弹窗/横幅领取后确认回调
 MARKETING_TOUCH_ACTION_PATH = "/api/v1/marketing/touch/action"
 MARKETING_TOUCH_ACTION_URL = f"{ZCODE_ORIGIN}{MARKETING_TOUCH_ACTION_PATH}"
+# marketing/touch 族的 X-Client-Language（2026-12-05 ZCode 4.1.2 app.asar 逆向实证）：
+# createMarketingTouchService.context() 每请求**显式覆写**该头为 App 界面语言
+# （zod enum 校验）；其余 billing 族端点走 NodeApiClient 缺省 = 系统语言
+# （Intl.DateTimeFormat().resolvedOptions().locale——英区机器发 en-GB 是真实
+# 形态，故 fingerprint._LOCALES 的 en-GB/de-DE/en-SG 在那些端点合法，勿删）。
+# hub 全端点同发 profile.language，只有 touch 族在这里按 App 语言对齐。
+MARKETING_APP_LOCALES = frozenset({
+    "zh-CN", "en-US", "ja-JP", "ko-KR", "es-ES", "pt-BR", "ru-RU", "id-ID", "hi-IN", "tr-TR",
+})
+# 系统语言 → App 界面语言（bundle resolveLocaleFromLanguageTag 逐字对齐）：按主
+# 语言子标签映射；pt 仅 pt / pt-BR 落 pt-BR，pt-xx 其余落 en-US；未收录主语言一律 en-US。
+_MARKETING_LOCALE_BY_PRIMARY = {
+    "zh": "zh-CN", "ja": "ja-JP", "ko": "ko-KR", "es": "es-ES",
+    "ru": "ru-RU", "id": "id-ID", "in": "id-ID", "hi": "hi-IN", "tr": "tr-TR",
+}
+
+
+def marketing_locale(client_language: str | None) -> str:
+    """billing 族 `X-Client-Language`（= 账号档案系统语言）→ marketing/touch 应发的
+    App 界面语言。返回值恒属 MARKETING_APP_LOCALES。"""
+    tag = str(client_language or "").strip().lower().replace("_", "-")
+    parts = [p for p in tag.split("-") if p]
+    primary = parts[0] if parts else ""
+    if primary == "pt":
+        region = next((p for p in parts[1:] if len(p) == 2 and p.isalpha()), None)
+        return "pt-BR" if region in (None, "br") else "en-US"
+    return _MARKETING_LOCALE_BY_PRIMARY.get(primary, "en-US")
 
 # ── billing 族版本 / 激活上报（zcode-switch v1.5.4 实证，2026-09-06 移植）─────
 # billing 族（preview/claim/balance/current/usage/configs/event）用官方桌面端
