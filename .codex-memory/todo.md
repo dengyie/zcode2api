@@ -19,5 +19,5 @@
 - [x] Verify `ruff`, unit/integration pytest suites, `py_compile`, `bash -n`, live `/meta`, `/admin/*`, and service logs
 - [x] Sync Obsidian vault ops docs (`pxed zcode-hub 部署与运维.md`, `生产变更速记.md`) and pass governance scans
 - [x] Delete obsolete untracked `ops/rotate-zcode-gw-key.sh`
-- [x] Offload CAPTCHA solving to a tebi solver (`v2.7.96`, commit `__COMMIT1__`): remote solver mode, env key fix, top-of-hour claim alignment + 19:00 burst re-check, marketing touch locale, infra-failure no-ban
+- [x] Offload CAPTCHA solving to a tebi solver (`v2.7.96`, commit `eee075e`): remote solver mode, env key fix, top-of-hour claim alignment + 19:00 burst re-check, marketing touch locale, infra-failure no-ban
 - [x] Add `docs/development/08-current-architecture-guide.md`, `docs/development/09-devlog.md`, and `.codex-memory/`

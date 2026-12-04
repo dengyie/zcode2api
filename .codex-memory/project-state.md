@@ -7,7 +7,7 @@ Maintain **zcode2api (`zcode-hub`)** as a reliable dual-protocol API gateway (An
 Post-release `v2.7.96` (backend) — CAPTCHA solving offloaded to the tebi solver; first claim window after release not yet observed.
 
 ## Current Branch
-- `fix/claim-weekend-readiness` @ `__COMMIT1__` (fast-forwarded to `main`; frontend unchanged at `v2.7.58`).
+- `fix/claim-weekend-readiness` @ `eee075e` (fast-forwarded to `main`; frontend unchanged at `v2.7.58`).
 
 ## Last Verified
 - `python -m ruff check app tests captcha_node/solver_server.py`: `All checks passed!`
