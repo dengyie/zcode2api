@@ -254,6 +254,11 @@ GATE_POOL_HOLD_MAX_SECONDS = _int("ZCODE_GATE_POOL_HOLD_MAX", 3600)
 # billing 连续查询易触发拦截，403 还会把号标 INVALID）。首探立即、后续每
 # 号最多按此间隔重探；balances 一旦列出窗口，一轮实查即闭合证据链
 GATE_POOL_PROBE_MIN_SECONDS = _int("ZCODE_GATE_POOL_PROBE_MIN", 300)
+# 证据链补查的后台刷新单轮并发上限（2026-12-01 生产实证：全池 324 号 stale 时
+# 同秒各起一个 fetch_quota client，出口全死 → 20s 后 966 条 billing 连接齐超时；
+# 每号 ~1.5MB 堆不随 close 归还，RSS 一分钟 121→601MB）。缺省对齐
+# refresh_accounts 的 8（同一 billing 风控预算）。0/负 = 1
+GATE_POOL_PROBE_CONCURRENCY = max(_int("ZCODE_GATE_POOL_PROBE_CONCURRENCY", 8), 1)
 
 # 单账号并发上限。上游 ZCode 单账号并发写死 3（用户 2026-11-13 口径，此前的
 # 「2」为当时实测保守值）——本地 cap 高于它只会常态化吃 3008 短退避，故取 3：
@@ -320,6 +325,11 @@ TP_HEALTH_INTERVAL = max(_int("ZCODE_TP_HEALTH_INTERVAL", 300), 30)  # 下限防
 # 链路秒级抖动各连坐 4/3 个账号齐换绑 = 无谓出口 IP churn）。单轮失败只
 # 留痕，连续 N 轮（跨 ≥N 个间隔）仍失败才判定节点真死。
 TP_HEALTH_FAIL_THRESHOLD = max(_int("ZCODE_TP_HEALTH_FAIL_THRESHOLD", 2), 1)
+# 健康检查单轮并发上限（2026-11-30 生产实证：listeners 模式 ~320 账号同一秒
+# 全量派发 → 到 relay 的 324 条连接同时在飞、Send-Q 堵 ~45s 后 253 账号同秒
+# 齐判探针失败连环冷却；每只在飞探针 ~3MB 堆且不随 close 归还，RSS 平台
+# 649~683MB）。信号量封顶同时在飞的探针数，其余排队。0/负 = 1。
+TP_HEALTH_CONCURRENCY = max(_int("ZCODE_TP_HEALTH_CONCURRENCY", 16), 1)
 # 阿里云验证码 CDN 路由验收（2026-11-18 1117 全灭复盘新增维度）：TP 验收/
 # 健康探针此前只测 zcode.z.ai——teleapi 节点对 o.alicdn.com 路由劣化（实测
 # 9.9~31.9s/资源，直连 0.15s）照样「JSON-APP 放行」，验证码 SDK 引导/

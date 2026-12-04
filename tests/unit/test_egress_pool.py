@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import time
 from unittest.mock import AsyncMock
@@ -1667,6 +1668,62 @@ async def test_health_loop_dispatches_by_supply_mode(listeners_mode, monkeypatch
         await egress_pool.egress_pool.stop()
     assert calls["listener"] >= 1
     assert calls["tp"] == 0
+
+
+@pytest.mark.parametrize("supply", ["listeners", "tetherpool"])
+@pytest.mark.asyncio
+async def test_health_loop_caps_probe_concurrency(listeners_mode, monkeypatch, tmp_path, supply):
+    """单轮健康检查并发封顶 TP_HEALTH_CONCURRENCY（2026-11-30 生产实证：
+    ~320 账号同秒全量派发 → 到 relay 的 324 条连接同飞、堵 ~45s 后 253 账号
+    同秒齐判失败连环冷却）。两种供给模式走同一派发口，在飞探针数都不得
+    越界——退回无界 create_task 全量派发即 peak == 账号数。"""
+    monkeypatch.setattr(settings, "EGRESS_SUPPLY", supply)
+    monkeypatch.setattr(settings, "TP_GRAY_ACCOUNTS", [])
+    monkeypatch.setattr(settings, "DB_PATH", tmp_path / "test-accounts.db")
+    store = store_mod.Store()
+    monkeypatch.setattr(store_mod, "store", store)
+    monkeypatch.setattr(settings, "TP_HEALTH_INTERVAL", 0)
+    monkeypatch.setattr(settings, "TP_HEALTH_CONCURRENCY", 3)
+
+    accs = []
+    for i in range(8):
+        sub = base64.urlsafe_b64encode(f'{{"sub":"cap{i}"}}'.encode()).decode().rstrip("=")
+        acc = store.add_account("zai", f"cap{i}", f"h.{sub}.sig")
+        acc.enabled = True
+        acc.egress = "http://127.0.0.1:11031"
+        accs.append(acc)
+    # 只让首轮拿到账号：interval=0 下循环立刻起下一轮，多轮叠加会污染单轮峰值
+    listed = iter([accs])
+    monkeypatch.setattr(store, "list_accounts", lambda provider=None: next(listed, []))
+
+    live = {"now": 0, "peak": 0, "done": 0}
+
+    async def fake_check(account):
+        live["now"] += 1
+        live["peak"] = max(live["peak"], live["now"])
+        await asyncio.sleep(0.02)
+        live["now"] -= 1
+        live["done"] += 1
+
+    async def ok_probe(account):
+        return True
+
+    pool = egress_pool.TetherPoolEgress()
+    monkeypatch.setattr(pool, "_check_listener", fake_check)
+    monkeypatch.setattr(pool, "_check_account", fake_check)
+    monkeypatch.setattr(pool, "health_once", ok_probe)
+    loop_task = asyncio.create_task(pool._loop())
+    try:
+        for _ in range(300):  # ≤3s
+            if live["done"] == len(accs):
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        loop_task.cancel()
+        await asyncio.gather(loop_task, return_exceptions=True)
+    assert live["done"] == len(accs), "本轮未在限时内探完全部账号"
+    assert live["peak"] == settings.TP_HEALTH_CONCURRENCY, \
+        f"在飞探针数未封顶 TP_HEALTH_CONCURRENCY（peak={live['peak']}）"
 
 
 @pytest.mark.asyncio
