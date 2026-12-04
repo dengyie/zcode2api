@@ -102,6 +102,11 @@ async def test_run_install_sequence_against_mock(monkeypatch):
 async def test_run_install_sequence_tolerates_failures(monkeypatch):
     """上游全挂：结果带 errors，不抛出（安装仿真不影响主服务）。"""
 
+    async def _noop_sleep(_sec: float):
+        return None
+
+    monkeypatch.setattr(install, "_sleep", _noop_sleep)
+
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused")
 
@@ -174,3 +179,45 @@ async def test_startup_install_task_keeps_reference(monkeypatch):
     assert task is not None  # 引用被持有，而非裸 create_task
     await task
     assert calls == [1]
+
+
+async def test_retry_transient_passes_attempts_one_and_jwt_to_telemetry(fresh_app, monkeypatch):
+    """2026-12-05：_retry_transient 调 post_activation_event 传 attempts=1 防 4×3 重试叠加，
+    且有 JWT 时附带 jwt_token。"""
+    acc = fresh_app.add_account("zai", "inst-jwt", "h.eyJzdWIiOiJ1MSJ9.sig")
+    seen_calls: list[tuple[str, int | None, str | None]] = []
+
+    async def _noop_sleep(_sec: float):
+        return None
+
+    monkeypatch.setattr(install, "_sleep", _noop_sleep)
+    monkeypatch.setattr(install, "_fetch_client_configs", lambda proxy=None: _async_val({}))
+
+    async def _fake_post(profile, user_id, element, *, timeout=10, proxy=None, jwt_token=None, attempts=None):
+        seen_calls.append((element, attempts, jwt_token))
+
+    monkeypatch.setattr(telemetry, "post_activation_event", _fake_post)
+    res = await install.run_install_sequence_for_account(acc)
+    assert res["installed"] is True
+    assert seen_calls == [
+        ("app_launch", 1, acc.jwt_token),
+        ("app_daily_active", 1, acc.jwt_token),
+    ]
+
+
+async def _async_val(val):
+    return val
+
+
+async def test_schedule_install_discards_pending_when_account_missing(fresh_app, monkeypatch):
+    """2026-12-05：schedule_install 在账号提前删除（store.find 返回 None）时，finally 仍必须清理 _install_pending。"""
+    acc = fresh_app.add_account("zai", "gone-inst", "h.eyJzdWIiOiJ1MiJ9.sig")
+    fresh_app.remove_account("zai", acc.id)
+    install._install_pending.clear()
+
+    install.schedule_install(acc)
+    assert acc.id in install._install_pending
+    if install._install_tasks:
+        import asyncio
+        await asyncio.gather(*list(install._install_tasks), return_exceptions=True)
+    assert acc.id not in install._install_pending

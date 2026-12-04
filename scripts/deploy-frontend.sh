@@ -22,14 +22,16 @@ DST=/data/zcode-hub/frontend
 TS=$(date +%Y%m%d_%H%M%S)
 TMP="/tmp/zcode-hub-fe-$TS-$$.tgz"  # $$ 只在本机展开并内插进两条 ssh——并发发版不撞名
 
-# 选路：L1 直连优先，失败按候选跳板逐个试（去单 VM 依赖，勿再写死单一跳板）
+# 选路：L1 直连优先（mesh-google 或 google-vps-next），失败按候选跳板逐个试（去单 VM 依赖）
 pick_route() {
-  if ssh -o ConnectTimeout=8 -o BatchMode=yes "$HOST" true 2>/dev/null; then
-    echo "__direct__"; return
-  fi
+  for h in mesh-google "$HOST"; do
+    if ssh -o ConnectTimeout=8 -o BatchMode=yes "$h" true 2>/dev/null; then
+      echo "$h"; return
+    fi
+  done
   for j in mesh-tencent tebi; do
     if ssh -o ConnectTimeout=8 -o BatchMode=yes "$j" true 2>/dev/null; then
-      echo "$j"; return
+      echo "jump:$j"; return
     fi
   done
   echo "" # 全挂，由调用方报错
@@ -47,13 +49,17 @@ fi
 
 JUMP="$(pick_route)"
 [ -n "$JUMP" ] || { echo "✗ google-vps-next 与全部跳板候选(mesh-tencent/tebi)均不可达"; exit 1; }
-if [ "$JUMP" = "__direct__" ]; then
-  echo "→ 路由: mesh 直连 ${HOST}（L1）"
-  R() { ssh "$HOST" "$@"; }
-else
-  echo "→ 路由: 经跳板 $JUMP → ${HOST}（L1 直连不可用，已降级）"
-  R() { ssh "$JUMP" "ssh $HOST \"$@\""; }
-fi
+case "$JUMP" in
+  jump:*)
+    JH="${JUMP#jump:}"
+    echo "→ 路由: 经跳板 $JH → ${HOST}（L1 直连不可用，已降级）"
+    R() { ssh -J "$JH" "$HOST" "$@"; }
+    ;;
+  *)
+    echo "→ 路由: mesh 直连 $JUMP（L1）"
+    R() { ssh "$JUMP" "$@"; }
+    ;;
+esac
 
 echo "→ 打包同步 frontend/ → $HOST:${DST}（回滚: ${DST}.old 换回）"
 tar czf - --exclude='.DS_Store' -C "$(dirname "$SRC")" frontend \

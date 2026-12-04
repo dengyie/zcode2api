@@ -185,3 +185,77 @@ class TestProbeStreakLifecycle:
         ok = await pool.rebalance(acc, reason="health_probe_fail", ban=False)
         assert ok is True
         assert acc.id not in pool._probe_fail_streak  # 已清零
+
+
+def test_merge_duplicate_identities_persists_counters_to_sqlite(tmp_path, monkeypatch):
+    """2026-12-05：Store._merge_duplicate_identities 合并计数后必须落库，否则新 Store 重载丢失计数。"""
+    from app import settings as _settings
+    from app.models import Account
+    from app.store import Store
+
+    db_path = tmp_path / "dup.db"
+    monkeypatch.setattr(_settings, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(_settings, "DB_PATH", db_path)
+
+    s1 = Store()
+    a_old = Account.create("zai", "dup-old", _jwt("uid-MERGE"))
+    a_old.created_at = 100.0
+    a_old.use_count = 7
+    a_old.fail_count = 2
+    a_new = Account.create("zai", "dup-new", _jwt("uid-MERGE") + "x")
+    a_new.created_at = 200.0
+    a_new.use_count = 3
+    a_new.fail_count = 1
+    s1._persist_account(a_old)
+    s1._persist_account(a_new)
+
+    s2 = Store()
+    kept = s2.list_accounts("zai")
+    assert len(kept) == 1
+    assert kept[0].id == a_new.id
+    assert kept[0].use_count == 10
+    assert kept[0].fail_count == 3
+
+    # 再次重载验证合并后的计数确实已写回 SQLite
+    s3 = Store()
+    reloaded = s3.list_accounts("zai")
+    assert len(reloaded) == 1
+    assert reloaded[0].use_count == 10
+    assert reloaded[0].fail_count == 3
+
+
+@pytest.mark.asyncio
+async def test_oauth_flow_rejects_non_dict_json_and_missing_org_id(monkeypatch):
+    """2026-12-05：ZaiAuthFlow 遇到非 dict JSON 或缺失 organizationId 时抛可读 RuntimeError。"""
+    import httpx
+
+    from app.oauth import ZaiAuthFlow
+
+    orig_client = httpx.AsyncClient
+
+    def _mock_client(handler):
+        def _factory(*a, **kw):
+            kw.pop("transport", None)
+            return orig_client(transport=httpx.MockTransport(handler))
+
+        return _factory
+
+    flow = ZaiAuthFlow(api_base="https://oauth.test", exchange_origin="https://api.test")
+    monkeypatch.setattr(httpx, "AsyncClient", _mock_client(
+        lambda req: httpx.Response(200, json=["not-a-dict"])
+    ))
+    with pytest.raises(RuntimeError, match="非 JSON 对象"):
+        await flow.init()
+
+    def _missing_id_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/api/auth/z/login"):
+            return httpx.Response(200, json={"data": {"access_token": "biz"}})
+        if req.url.path.endswith("/getCustomerInfo"):
+            return httpx.Response(200, json={
+                "data": {"organizations": [{"organizationName": "默认机构", "projects": [{"projectName": "默认项目"}]}]}
+            })
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _mock_client(_missing_id_handler))
+    with pytest.raises(RuntimeError, match="机构或项目 ID 缺失"):
+        await flow.exchange_api_key("at-1")

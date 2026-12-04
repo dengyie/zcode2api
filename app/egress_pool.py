@@ -68,10 +68,14 @@ def _tp_http(method: str, url: str, body=None, headers=None, timeout: float = 15
     try:
         with _NOPROXY.open(req, timeout=timeout) as r:
             # read 封顶 1MB（2026-11-22 review P3）：TP 是本机内网服务，正常
-            # 响应远小于此；异常巨型 body 不再无界占内存。
-            return r.status, r.read(1024 * 1024).decode("utf-8", "replace"), dict(r.headers)
+            # 响应远小于此；异常巨型 body 不再无界占内存。头键统一小写归一。
+            return r.status, r.read(1024 * 1024).decode("utf-8", "replace"), {
+                str(k).lower(): v for k, v in dict(r.headers).items()
+            }
     except urllib.error.HTTPError as e:
-        return e.code, e.read(1024 * 1024).decode("utf-8", "replace"), dict(e.headers or {})
+        return e.code, e.read(1024 * 1024).decode("utf-8", "replace"), {
+            str(k).lower(): v for k, v in dict(e.headers or {}).items()
+        }
     except Exception as exc:
         return 0, f"{type(exc).__name__}: {exc}", {}
 
@@ -224,7 +228,7 @@ async def tp_acquire(account, force_rebalance: bool = False,
         # 与真池枯（池容量不足）区分——前者是硬互斥正常工作，等下轮重试即可；
         # 后者要扩池。识别优先读结构化 header（X-Exhausted-Reason: mutex_exhausted，
         # iter3 契约），detail 文案匹配保留为旧 IP-Pool 版本兜底。
-        _mutex_full = (_hdrs.get("X-Exhausted-Reason") == "mutex_exhausted"
+        _mutex_full = (_hdrs.get("x-exhausted-reason") == "mutex_exhausted"
                        or "mutex exhausted" in raw or "exclusive exhausted" in raw)
         logs.warn("egress_pool",
                   f"TP acquire HTTP {st}: {raw.strip()[:120]}"
@@ -483,6 +487,11 @@ class TetherPoolEgress:
         # TOCTOU 收口：同账号 rebalance 串行（exclude 快照→发布窗口最长 2-3 分钟，
         # 并发触发会互不可见）；跨账号并发无妨——互斥由 exclude_node 保证
         from . import logs
+        if not (settings.PER_ACCOUNT_EGRESS and settings.EGRESS_SUPPLY == "tetherpool"):
+            logs.info("egress_pool",
+                      f"{account.name} 非 tetherpool 供给（supply={settings.EGRESS_SUPPLY}），"
+                      f"无 TP 节点可换——保持绑定 {account.egress_node or ''}")
+            return False
         async with self._account_lock(account.id):
             # 去抖预检（2026-11-22 迭代二 F1 收口）：被去抖拦 = 本调用什么
             # 都没做，直接返回 False,不触发恢复轮——否则恢复轮 pop 戳重跑
@@ -769,6 +778,7 @@ class TetherPoolEgress:
                           f"{account.name} 3 轮均败，第 4 轮 {node} 探针放行——恢复服务")
                 account.egress_node = node
                 store.update_account(account)
+                self.clear_probe_streak(account.id)
                 if ban and orig_node and node != orig_node:
                     await tp_ban(orig_node, reason, {
                         "observed_at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"),
@@ -964,7 +974,7 @@ class TetherPoolEgress:
                           f"（{streak}/{settings.TP_HEALTH_FAIL_THRESHOLD}，"
                           f"待下轮复核）")
                 return
-            foreign = account.status in (Status.INVALID, Status.DISABLED) or (
+            foreign = account.status in (Status.INVALID, Status.DISABLED, Status.EXHAUSTED) or (
                 account.status == Status.COOLING
                 and account.id not in self._listener_cooled)
             if foreign:

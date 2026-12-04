@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>zcode-hub · 账号池</title>
   <link href="https://cdn.jsdelivr.net/npm/geist@1.0.0/dist/fonts/geist-sans/style.css" rel="stylesheet">
-  <link href="css/app.css?v=2.7.57" rel="stylesheet">
+  <link href="css/app.css?v=2.7.58" rel="stylesheet">
   <script src="https://cdn.tailwindcss.com"></script>
   <script>tailwind = { config: { corePlugins: { preflight: false }, darkMode: "class" } };</script>
-  <script type="module" src="vendor/UiIcon.js?v=2.7.57"></script>
-  <script type="module" src="vendor/StatusIndicator.js?v=2.7.57"></script>
-  <script type="module" src="vendor/ThemeToggle.js?v=2.7.57"></script>
-  <script type="module" src="vendor/ToastStack.js?v=2.7.57"></script>
-  <script type="module" src="vendor/EmptyState.js?v=2.7.57"></script>
+  <script type="module" src="vendor/UiIcon.js?v=2.7.58"></script>
+  <script type="module" src="vendor/StatusIndicator.js?v=2.7.58"></script>
+  <script type="module" src="vendor/ThemeToggle.js?v=2.7.58"></script>
+  <script type="module" src="vendor/ToastStack.js?v=2.7.58"></script>
+  <script type="module" src="vendor/EmptyState.js?v=2.7.58"></script>
 
 </head>
 <body>
@@ -190,12 +190,12 @@
 
 <input type="file" id="import-file" accept=".json" style="display:none" onchange="onImportFile(event)">
 
-<script src="js/config.js?v=2.7.57"></script>
-<script src="js/auth.js?v=2.7.57"></script>
-<script src="js/toast.js?v=2.7.57"></script>
-<script src="js/header.js?v=2.7.57"></script>
+<script src="js/config.js?v=2.7.58"></script>
+<script src="js/auth.js?v=2.7.58"></script>
+<script src="js/toast.js?v=2.7.58"></script>
+<script src="js/header.js?v=2.7.58"></script>
 <script>
-let allAccounts=[], curFilter='all', _cb=null, _editId='', _timer=null, _listAnim=true, _lastTotal=-1;
+let allAccounts=[], curFilter='all', _cb=null, _editId='', _timer=null, _listAnim=true, _lastTotal=-1, _loading=false;
 const refreshing=new Set(), claiming=new Set();
 
 const STATUS_LABEL={active:'正常',exhausted:'用完',cooling:'限流',invalid:'异常',disabled:'禁用'};
@@ -216,6 +216,8 @@ function startPolling(){
 function anyModalOpen(){return!!document.querySelector('.modal-overlay.open');}
 
 async function load(silent){
+  if(_loading)return;
+  _loading=true;
   try{
     const d=await api('GET','/accounts');
     allAccounts=d.accounts||[];
@@ -224,6 +226,7 @@ async function load(silent){
     renderList();
     document.getElementById('last-updated').textContent='更新于 '+new Date().toLocaleTimeString();
   }catch(e){ if(!silent)showToast('加载失败: '+e.message,'error'); }
+  finally{_loading=false;}
 }
 
 // 全量套餐（上游 plans 数组；旧数据回退单个 plan），entitlements 附带所属套餐信息
@@ -249,7 +252,7 @@ function bonusCoveredByBalance(a, e){
   if(!grant)return false;
   return Object.entries(a.quota||{}).some(([k,w])=>{
     if(k!==e.show_name)return false;
-    return Number(w&&w.total)||0>=grant;
+    return (Number(w&&w.total)||0)>=grant;
   });
 }
 
@@ -386,13 +389,14 @@ function actionsCell(a){
   const isJwt=a.mode==='jwt';
   const loading=refreshing.has(a.id);
   const enabled=a.enabled!==false&&a.status!=='disabled';
+  const eid=esc(a.id);
   return `<div class="acct-actions">
-    ${isJwt?`<button onclick="refreshOne('${a.id}')" class="row-icon-btn${loading?' is-loading':''}" title="刷新额度"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.6-4.6"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.6 4.6"/><path d="M20 20v-5h-5"/></svg></button>
-    <button onclick="claimOne('${a.id}')" class="row-icon-btn${claiming.has(a.id)?' is-loading':''}" title="自动领取赠送额度"><svg viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C11 3 12 8 12 8s1-5 4.5-5a2.5 2.5 0 0 1 0 5"/></svg></button>
-    <button onclick="openClaimModal('${a.id}')" class="row-icon-btn" title="手动领取活动套餐（浏览器过验证码）"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="m9 12 2 2 4-4"/></svg></button>`:''}
-    <button onclick="openEdit('${a.id}')" class="row-icon-btn" title="编辑"><svg viewBox="0 0 24 24"><path d="m4 20 4.5-1 9.5-9.5-3.5-3.5L5 15.5z"/><path d="m13.5 5.5 3.5 3.5"/></svg></button>
-    <button onclick="doDelete('${a.id}')" class="row-icon-btn row-icon-danger" title="删除"><svg viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9 7V4h6v3"/><path d="M8 10v7"/><path d="M12 10v7"/><path d="M16 10v7"/><path d="M7 7l1 13h8l1-13"/></svg></button>
-    <label class="switch" title="${enabled?'禁用账号':'启用账号'}"><input type="checkbox" ${enabled?'checked':''} onchange="toggleEnabled('${a.id}',${!enabled})"><span class="switch-slider"></span></label>
+    ${isJwt?`<button onclick="refreshOne('${eid}')" class="row-icon-btn${loading?' is-loading':''}" title="刷新额度"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.6-4.6"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.6 4.6"/><path d="M20 20v-5h-5"/></svg></button>
+    <button onclick="claimOne('${eid}')" class="row-icon-btn${claiming.has(a.id)?' is-loading':''}" title="自动领取赠送额度"><svg viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C11 3 12 8 12 8s1-5 4.5-5a2.5 2.5 0 0 1 0 5"/></svg></button>
+    <button onclick="openClaimModal('${eid}')" class="row-icon-btn" title="手动领取活动套餐（浏览器过验证码）"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="m9 12 2 2 4-4"/></svg></button>`:''}
+    <button onclick="openEdit('${eid}')" class="row-icon-btn" title="编辑"><svg viewBox="0 0 24 24"><path d="m4 20 4.5-1 9.5-9.5-3.5-3.5L5 15.5z"/><path d="m13.5 5.5 3.5 3.5"/></svg></button>
+    <button onclick="doDelete('${eid}')" class="row-icon-btn row-icon-danger" title="删除"><svg viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9 7V4h6v3"/><path d="M8 10v7"/><path d="M12 10v7"/><path d="M16 10v7"/><path d="M7 7l1 13h8l1-13"/></svg></button>
+    <label class="switch" title="${enabled?'禁用账号':'启用账号'}"><input type="checkbox" ${enabled?'checked':''} onchange="toggleEnabled('${eid}',${!enabled})"><span class="switch-slider"></span></label>
   </div>`;
 }
 
@@ -605,7 +609,11 @@ async function toggleEnabled(id,enable){
 async function refreshOne(id){
   if(refreshing.has(id))return;
   refreshing.add(id);renderList();
-  try{await api('POST','/accounts/'+id+'/refresh');showToast('额度已刷新','success');}
+  try{
+    const d=await api('POST','/accounts/'+id+'/refresh');
+    if(d&&d.ok===false)showToast('刷新失败: '+(d.message||(d.result&&d.result.error)||'未知错误'),'error');
+    else showToast('额度已刷新','success');
+  }
   catch(e){showToast('刷新失败: '+e.message,'error');}
   finally{refreshing.delete(id);await load();}
 }
@@ -618,18 +626,32 @@ async function refreshAll(){
 /* ── 额度领取 ── */
 function claimToast(o){
   if(o.ok)showToast(`「${o.account_name}」已领取「${o.plan_name||o.plan_id}」`,'success');
+  else if(o.pending)showToast(`「${o.account_name}」仍在后台领取中…`,'info');
   else{
     let msg=o.message||'未知错误';
     if(o.next_at)msg+='（名额约 '+fmtDur((o.next_at-Date.now())/1000)+' 后恢复）';
     showToast(`「${o.account_name}」领取失败：${msg}`,'error');
   }
 }
+async function pollClaimJob(jobId){
+  for(let i=0;i<60;i++){
+    await new Promise(r=>setTimeout(r,3000));
+    const j=await api('GET','/claim/'+encodeURIComponent(jobId));
+    if(j.status==='done')return j;
+  }
+  return null;
+}
 async function claimOne(id){
   if(claiming.has(id))return;
   claiming.add(id);renderList();
   try{
-    const d=await api('POST','/claim',{account_ids:[id]});
-    d.outcomes.forEach(claimToast);
+    let d=await api('POST','/claim',{account_ids:[id]});
+    if(d.job_id&&(d.outcomes||[]).some(o=>o.pending)){
+      showToast('已转后台领取，正在等待最终结果…','info');
+      const done=await pollClaimJob(d.job_id);
+      if(done)d=done;
+    }
+    (d.outcomes||[]).forEach(claimToast);
   }catch(e){showToast('领取失败: '+e.message,'error');}
   finally{claiming.delete(id);await load();}
 }
@@ -639,9 +661,14 @@ async function claimAll(){
   btn.disabled=true;
   showToast('正在逐账号领取赠送额度…','info');
   try{
-    const d=await api('POST','/claim',{});
-    d.outcomes.forEach(claimToast);
-    if(!d.outcomes.length)showToast('没有可领取的 JWT 账号','info');
+    let d=await api('POST','/claim',{});
+    if(d.job_id&&(d.outcomes||[]).some(o=>o.pending)){
+      showToast('部分账号已转后台领取，正在等待最终结果…','info');
+      const done=await pollClaimJob(d.job_id);
+      if(done)d=done;
+    }
+    (d.outcomes||[]).forEach(claimToast);
+    if(!(d.outcomes||[]).length)showToast('没有可领取的 JWT 账号','info');
     else showToast(`领取完成：成功 ${d.summary.ok}，失败 ${d.summary.fail}`,d.summary.ok?'success':'error');
   }catch(e){showToast('领取失败: '+e.message,'error');}
   finally{btn.disabled=false;await load();}
@@ -763,9 +790,11 @@ function closeClaimModal(){
 async function doExport(){
   try{
     const d=await api('POST','/export');
+    const url=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));
     const a=document.createElement('a');
-    a.href=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));
+    a.href=url;
     a.download='zcode-accounts.json';a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
   }catch(e){showToast('导出失败: '+e.message,'error');}
 }
 function openImport(){document.getElementById('import-file').click();}

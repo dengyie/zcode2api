@@ -673,3 +673,55 @@ class TestClaimUpstreamSemantics:
         assert outcome["code"] == 1005
         assert outcome["next_at"] == 1_787_900_000_000
         assert "名额已用完" in outcome["message"]
+
+    async def test_claim_manual_preserves_1005_next_at_and_survives_refresh_error(
+        self, claim_env, monkeypatch
+    ):
+        """2026-12-05：claim_manual 保留 code/next_at 且成功后 refresh 异常不把 200 翻成 500。"""
+        from app.routes import admin_api
+
+        client, mock, _stub, acc = claim_env
+        mock.state.claim_scenario = "claim_quota_full"
+        res = await client.post("/admin/api/claim/manual",
+                                json={"account_id": acc.id, "captcha_verify_param": "manual-p"},
+                                headers={"Authorization": "Bearer zcode"})
+        assert res.status_code == 200
+        out = res.json()["outcomes"][0]
+        assert out["ok"] is False
+        assert out["code"] == 1005
+        assert out["next_at"] == 1_787_900_000_000
+
+        async def _boom_refresh(_accs):
+            raise RuntimeError("refresh failed")
+
+        mock.state.claim_scenario = None
+        monkeypatch.setattr(admin_api, "refresh_accounts", _boom_refresh)
+        res2 = await client.post("/admin/api/claim/manual",
+                                 json={"account_id": acc.id, "captcha_verify_param": "manual-p"},
+                                 headers={"Authorization": "Bearer zcode"})
+        assert res2.status_code == 200
+        assert res2.json()["outcomes"][0]["ok"] is True
+
+    async def test_claim_preview_concurrent_preserves_order_and_delete_logs_actual(
+        self, claim_env, fresh_app, monkeypatch
+    ):
+        """2026-12-05：claim_preview 并发保序；delete_accounts 仅审计实际被删 ID。"""
+        from app import logs as _logs
+
+        client, _mock, _stub, acc = claim_env
+        acc2 = fresh_app.add_account("zai", "claim-b", GOOD_JWT + "-b")
+        res = await client.get("/admin/api/claim/preview",
+                               headers={"Authorization": "Bearer zcode"})
+        assert res.status_code == 200
+        names = [e["account_name"] for e in res.json()["preview"]]
+        assert names == ["claim-a", "claim-b"]
+
+        warns: list[str] = []
+        monkeypatch.setattr(_logs, "warn", lambda tag, msg: warns.append(msg) if tag == "admin" else None)
+        dres = await client.request("DELETE", "/admin/api/accounts",
+                                    json=[acc2.id, "nonexistent-id"],
+                                    headers={"Authorization": "Bearer zcode"})
+        assert dres.status_code == 200
+        assert dres.json() == {"deleted": 1}
+        assert len(warns) == 1
+        assert acc2.id in warns[0] and "nonexistent-id" not in warns[0]

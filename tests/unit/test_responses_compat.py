@@ -335,3 +335,27 @@ class TestEstimateAfterTransform:
         body = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
         estimate_input_tokens_after_transform(body, "m")
         assert "system" not in body  # transform 在副本上做，调用方 body 不被污染
+
+
+def test_responses_flat_json_schema_normalized_for_anthropic():
+    """2026-12-05：Responses 扁平 text.format={type:json_schema,name,schema} 必须归一化供 openai_to_anthropic 透传 Schema。"""
+    from app.openai_compat import openai_to_anthropic
+
+    chat, err = responses_to_chat({
+        "model": "glm-5.4",
+        "input": "ok",
+        "text": {
+            "format": {
+                "type": "json_schema",
+                "name": "answer",
+                "schema": {"type": "object", "properties": {"x": {"type": "integer"}}},
+            }
+        },
+    })
+    assert err is None
+    assert chat["response_format"]["type"] == "json_schema"
+    assert chat["response_format"]["json_schema"]["schema"]["properties"]["x"]["type"] == "integer"
+
+    anth, aerr = openai_to_anthropic(chat)
+    assert aerr is None
+    assert '"x"' in (anth.get("system") or "")

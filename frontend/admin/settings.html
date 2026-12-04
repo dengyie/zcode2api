@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>zcode-hub · 设置</title>
   <link href="https://cdn.jsdelivr.net/npm/geist@1.0.0/dist/fonts/geist-sans/style.css" rel="stylesheet">
-  <link href="css/app.css?v=2.7.57" rel="stylesheet">
+  <link href="css/app.css?v=2.7.58" rel="stylesheet">
   <script src="https://cdn.tailwindcss.com"></script>
   <script>tailwind = { config: { corePlugins: { preflight: false }, darkMode: "class" } };</script>
-  <script type="module" src="vendor/UiIcon.js?v=2.7.57"></script>
-  <script type="module" src="vendor/StatusIndicator.js?v=2.7.57"></script>
-  <script type="module" src="vendor/ThemeToggle.js?v=2.7.57"></script>
-  <script type="module" src="vendor/ToastStack.js?v=2.7.57"></script>
-  <script type="module" src="vendor/EmptyState.js?v=2.7.57"></script>
+  <script type="module" src="vendor/UiIcon.js?v=2.7.58"></script>
+  <script type="module" src="vendor/StatusIndicator.js?v=2.7.58"></script>
+  <script type="module" src="vendor/ThemeToggle.js?v=2.7.58"></script>
+  <script type="module" src="vendor/ToastStack.js?v=2.7.58"></script>
+  <script type="module" src="vendor/EmptyState.js?v=2.7.58"></script>
 
 </head>
 <body>
@@ -37,8 +37,8 @@
     </div>
     <div class="settings-row">
       <label>网关 API Key（可选）</label>
-      <div class="hint">设置后，调用 <code>/v1/messages</code> 须携带 <code>Authorization: Bearer &lt;key&gt;</code> 或 <code>x-api-key</code>。清空并保存可关闭校验（生产必须配置）。输入框显示掩码，未改动保存不会覆盖原值。</div>
-      <input class="input" id="gateway-key" type="password" placeholder="留空表示不启用" autocomplete="new-password">
+      <div class="hint">调用 <code>/v1/messages</code> 须携带 <code>Authorization: Bearer &lt;key&gt;</code> 或 <code>x-api-key</code>（需 ≥12 字符）。输入框显示掩码，留空或未改动保存不会覆盖原值。</div>
+      <input class="input" id="gateway-key" type="password" placeholder="至少 12 个字符" autocomplete="new-password">
     </div>
     <div class="settings-row">
       <label>额度刷新间隔（秒）</label>
@@ -47,8 +47,8 @@
     </div>
     <div class="settings-row">
       <label>单账号并发上限</label>
-      <div class="hint">每个账号同时处理的最大请求数；某账号并发满时自动切下一个账号。已按 2026-11-04 线上实测结果写死为 2，不可修改。</div>
-      <input class="input" id="account-concurrency" type="number" min="2" max="2" step="1" value="2" disabled>
+      <div class="hint">每个账号同时处理的最大请求数；某账号并发满时自动切下一个账号。已按上游实测硬限写死为 3，不可修改。</div>
+      <input class="input" id="account-concurrency" type="number" min="3" max="3" step="1" value="3" disabled>
     </div>
     <div class="settings-row">
       <label>套餐自动领取轮（秒）</label>
@@ -105,10 +105,10 @@
   </div>
 </main>
 
-<script src="js/config.js?v=2.7.57"></script>
-<script src="js/auth.js?v=2.7.57"></script>
-<script src="js/toast.js?v=2.7.57"></script>
-<script src="js/header.js?v=2.7.57"></script>
+<script src="js/config.js?v=2.7.58"></script>
+<script src="js/auth.js?v=2.7.58"></script>
+<script src="js/toast.js?v=2.7.58"></script>
+<script src="js/header.js?v=2.7.58"></script>
 <script>
 (async()=>{
   await renderAdminHeader();
@@ -124,7 +124,7 @@ async function load(){
     document.getElementById('admin-key').value=d.admin_key_masked||'';
     document.getElementById('gateway-key').value=d.gateway_key_masked||'';
     document.getElementById('quota-interval').value=d.quota_refresh_interval??1800;
-    document.getElementById('account-concurrency').value=2;
+    document.getElementById('account-concurrency').value=d.account_concurrency??3;
     document.getElementById('claim-round-interval').value=d.claim_round_interval??3600;
     document.getElementById('claim-round-hours').value=d.claim_round_hours??'';
     const hint=document.getElementById('admin-key-default-hint');
@@ -235,12 +235,12 @@ async function saveSettings(){
   if(isNaN(claim_round_interval)||claim_round_interval<0)return showToast('自动领取轮间隔必须是非负整数（0 = 关闭）','error');
   const claim_round_hours=document.getElementById('claim-round-hours').value.trim();
   if(claim_round_hours && claim_round_hours!=='*' &&
-     !claim_round_hours.replace(/，/g,',').split(',').every(p=>{const n=parseInt(p,10);return !p.trim()||(!isNaN(n)&&n>=0&&n<=23);}))
+     !claim_round_hours.replace(/，/g,',').split(',').every(p=>{const s=p.trim();if(!s)return true;if(!/^\d+$/.test(s))return false;const n=Number(s);return n>=0&&n<=23;}))
     return showToast('领取窗口必须是 0-23 的小时，逗号分隔（留空 = 全天）','error');
   const payload={quota_refresh_interval,claim_round_interval,claim_round_hours,
                  auto_sync_client_version:document.getElementById('auto-sync-version').checked};
   if(!_isSecretMask(admin_key)) payload.admin_key=admin_key;
-  if(!_isSecretMask(gateway_key)) payload.gateway_key=gateway_key;
+  if(gateway_key && !_isSecretMask(gateway_key)) payload.gateway_key=gateway_key;
   try{
     await api('PUT','/settings',payload);
     if(payload.admin_key) await adminKey.set(payload.admin_key);

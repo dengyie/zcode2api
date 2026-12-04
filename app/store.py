@@ -185,6 +185,7 @@ class Store:
             items = self._accounts[provider]
             by_uid: dict[str, Account] = {}
             drop: list[Account] = []
+            dirty_winners: dict[str, Account] = {}
             for a in items:
                 uid = jwt_upstream_uid(a.secret)
                 if not uid:
@@ -198,9 +199,11 @@ class Store:
                 victim, winner = (keep, a) if swap else (a, keep)
                 if swap:
                     by_uid[uid] = a
+                    dirty_winners.pop(keep.id, None)
                 # 历史合并回旧 winner：把计数并集进保留行（轻量保真）
                 winner.use_count += victim.use_count
                 winner.fail_count += victim.fail_count
+                dirty_winners[winner.id] = winner
                 drop.append(victim)
             if not drop:
                 continue
@@ -209,6 +212,8 @@ class Store:
                           f"合并同上游身份重复账号行：{v.name}（{v.id}，节点"
                           f" {v.egress_node or '无'}）→ 保留 {by_uid[jwt_upstream_uid(v.secret)].id}")
             self._accounts[provider] = [a for a in items if a not in drop]
+            for winner in dirty_winners.values():
+                self._persist_account(winner)
             for v in drop:
                 self._delete_account(v.id)
 

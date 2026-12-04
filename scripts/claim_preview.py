@@ -12,7 +12,7 @@
   - 只打印套餐 id/名称/模型，不打印任何凭证；
   - 退出码：0 = 查完（有没有投放看输出）；1 = 全部失败（网络/鉴权）。
 
-用法（在 pxed 上，代码在 /data/zcode-hub/app/app）::
+用法（在 google-vps-next 上，代码在 /data/zcode-hub/app/app）::
 
     cd /data/zcode-hub/app && ZCODE_DATA_DIR=/data/zcode-hub/data \
       PYTHONPATH=/data/zcode-hub/app \
@@ -37,7 +37,7 @@ import asyncio
 import sys
 from pathlib import Path
 
-# 允许在仓库内直接运行（pxed 上代码在 /data/zcode-hub/app/app，脚本放在
+# 允许在仓库内直接运行（google-vps-next 上代码在 /data/zcode-hub/app/app，脚本放在
 # /data/zcode-hub/app/scripts 时同样成立）；从 /tmp 运行时靠 PYTHONPATH。
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -84,7 +84,8 @@ async def _run(args: argparse.Namespace) -> int:
         print(f"[{label}] plans={len(plans)}")
         for plan in plans:
             models = ",".join(
-                str(g.get("model") or g.get("show_name") or "?") for g in plan.get("grants", [])
+                str(g.get("name") or g.get("model") or g.get("show_name") or "?")
+                for g in plan.get("grants", [])
             )
             print(f"    - {plan.get('plan_id')} · {plan.get('name') or '-'} · {models}")
 

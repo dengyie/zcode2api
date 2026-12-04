@@ -98,6 +98,11 @@ class TestEgressResolution:
         _env(monkeypatch, https="http://p:1", no="ZCODE.Z.AI")
         assert egress.egress_for("https://ZCODE.z.ai/x") == egress.DIRECT
 
+    def test_bare_host_defaults_https_and_malformed_no_proxy_port_safe(self, monkeypatch):
+        _env(monkeypatch, https="http://127.0.0.1:10822", no="badhost:notaport")
+        assert egress.proxy_url("zcode.z.ai") == "http://127.0.0.1:10822"
+        assert egress.egress_for("https://zcode.z.ai/x") == egress.PROXY
+
     @pytest.mark.parametrize("no", [
         "", "zcode.z.ai", ".zcode.z.ai", "*.zcode.z.ai", "*", "sub.zcode.z.ai",
         "127.0.0.1,localhost", "zcode.z.ai:443", "zcode.z.ai:8443",

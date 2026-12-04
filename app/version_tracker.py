@@ -214,6 +214,7 @@ class VersionTracker:
         self._lock = asyncio.Lock()
         self._last_result: dict | None = None
         self._last_checked: float = 0.0
+        self._billing_unverified_prev: str | None = None
 
     def init_from_store(self) -> None:
         """启动阶段从 store 恢复之前探测到的最新版本。"""
@@ -325,8 +326,9 @@ class VersionTracker:
                 if cached is not None:
                     return cached
             result = await self._check_once()
-            self._last_result = result
-            self._last_checked = time.time()
+            if result.get("ok"):
+                self._last_result = result
+                self._last_checked = time.time()
             return result
 
     async def _check_once(self) -> dict:
@@ -394,6 +396,7 @@ class VersionTracker:
             if not await _billing_probe_ok():
                 constants.BILLING_APP_VERSION = prev_billing
                 billing_updated = False
+                self._billing_unverified_prev = None
                 logs.warn(
                     "version",
                     f"<!> billing 跟版探针拒绝 v{info.version}，已回滚基线 v{prev_billing}"
@@ -403,7 +406,29 @@ class VersionTracker:
             elif not _PROBE_STATE["transient"]:
                 # 探针实际通过（非网络瞬态跳过）才落库「验证版」（2.7.93 P2 根修）
                 store.set_setting("zcode_billing_active_version", info.version)
+                self._billing_unverified_prev = None
+            else:
+                # 瞬态放行未落库：记录回滚基线，下轮同版复核后再持久化或回滚
+                self._billing_unverified_prev = prev_billing
             updated = billing_updated
+        elif (billing_followable
+              and info.version == constants.BILLING_APP_VERSION
+              and self._billing_unverified_prev is not None):
+            _PROBE_STATE["transient"] = False
+            if not await _billing_probe_ok():
+                rollback_ver = self._billing_unverified_prev
+                constants.BILLING_APP_VERSION = rollback_ver
+                self._billing_unverified_prev = None
+                logs.warn(
+                    "version",
+                    f"<!> billing 跟版延迟探针拒绝 v{info.version}，已回滚基线 v{rollback_ver}"
+                    "（人工介入：核对上游 billing 链变化，或 env "
+                    "ZCODE_BILLING_APP_VERSION 钉其他版本）",
+                )
+            elif not _PROBE_STATE["transient"]:
+                store.set_setting("zcode_billing_active_version", info.version)
+                self._billing_unverified_prev = None
+                logs.ok("version", f"billing/claim 链版本 v{info.version} 延迟实弹探针通过，已固化")
         if has_new:
             if prompt_port_required:
                 logs.warn(

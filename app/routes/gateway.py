@@ -1656,6 +1656,7 @@ async def _try_account(req_id, account, body, incoming_headers, plan_channel,
                     # 1113 在 Key 通道 = 该 Key 无资源包（账号不标态，Plan 可能仍在）；
                     # 只有 Plan 通道的 1113 才是套餐额度信号（与 429 分支同口径）
                     account.record_result(False, "1113 无余额（Key 无资源包），跳过")
+                    store.update_account(account)
                     _key_no_balance[account.id] = time.time() + settings.KEY_NO_BALANCE_COOLDOWN
                     logs.warn(
                         req_id,
@@ -1725,6 +1726,7 @@ async def _try_account(req_id, account, body, incoming_headers, plan_channel,
                             )
                         else:
                             _key_no_balance[account.id] = time.time() + settings.KEY_NO_BALANCE_COOLDOWN
+                            store.update_account(account)
                             logs.warn(
                                 req_id,
                                 f"账号 {account.name} 429 为 1113 无余额（Key），"

@@ -135,7 +135,9 @@ async def run_install_sequence_for_account(account) -> dict:
                 lambda el=element: telemetry.post_activation_event(
                     profile, user_id, el,
                     timeout=_CLIENT_TIMEOUT,
-                    proxy=proxy))
+                    proxy=proxy,
+                    jwt_token=account.jwt_token if user_id else None,
+                    attempts=1))
             result["events_reported"].append(element)
         except (httpx.HTTPError, RuntimeError) as err:
             result["errors"].append(str(err))
@@ -191,7 +193,7 @@ async def run_install_sequence() -> dict:
             await _retry_transient(
                 f"进程级激活事件 {element}",
                 lambda el=element: telemetry.post_activation_event(
-                    profile, "", el, timeout=_CLIENT_TIMEOUT))
+                    profile, "", el, timeout=_CLIENT_TIMEOUT, attempts=1))
             result["events_reported"].append(element)
         except (httpx.HTTPError, RuntimeError) as err:
             result["errors"].append(str(err))
@@ -226,10 +228,10 @@ def schedule_install(account) -> None:
     async def _job():
         from .store import store
 
-        live = store.find(account.provider, account.id)
-        if live is None:
-            return
         try:
+            live = store.find(account.provider, account.id)
+            if live is None:
+                return
             await run_install_sequence_for_account(live)
         except Exception as err:  # noqa: BLE001 - 兜底：绝不冒泡
             logs.warn("install", f"账号 {account.name} 安装序任务异常: {err}")

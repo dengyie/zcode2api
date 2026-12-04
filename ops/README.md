@@ -1,8 +1,8 @@
-# ops/ · 线上运维 agent（tebi 常驻，supervisor 托管）
+# ops/ · 线上运维 agent（google-vps-next 常驻，supervisor 托管）
 
-本目录是**部署在 tebi `/personal/tebi-zcode-hub/` 的常驻运维脚本的版本化正本**
-（NFS 持久、独立于 hub 进程生命周期）。改这里 → scp 同步到 tebi → 对应
-supervisor 程序 restart。权威运维手册：Obsidian vault `Note/Infra/pxed zcode-hub 部署与运维`。
+本目录是**部署在 `google-vps-next` `/personal/tebi-zcode-hub/` 的常驻运维脚本的版本化正本**
+（沿用迁移自 tebi 的 `/personal/tebi-zcode-hub/` 路径；`tebi`/`pxed` 为冻结回滚件）。改这里 → scp 同步到 `mesh-google`（`google-vps-next`）→ 对应
+`gcp-zcode-*` supervisor 程序 restart。权威运维手册：Obsidian vault `Note/Infra/pxed zcode-hub 部署与运维`。
 
 ## zcode-egress-swap.py · 边缘封禁自动换出口
 
@@ -32,8 +32,7 @@ supervisor 程序 restart。权威运维手册：Obsidian vault `Note/Infra/pxed
 ## 同步 SOP
 
 ```bash
-scp ops/zcode-egress-swap.py pxed:/tmp/ && ssh pxed "scp -q /tmp/zcode-egress-swap.py tebi:/tmp/" \
-  && ssh pxed "ssh tebi 'install -m 644 /tmp/zcode-egress-swap.py /personal/tebi-zcode-hub/'"
-ssh pxed "ssh tebi 'supervisorctl restart zcode-egress-swap'"   # 仅脚本有行为级变更时
+scp ops/zcode-egress-swap.py mesh-google:/tmp/
+ssh mesh-google "install -m 644 /tmp/zcode-egress-swap.py /personal/tebi-zcode-hub/ && sudo -n supervisorctl restart gcp-zcode-egress-swap"
 ```
-（token 文件由 agent 每次调用现读，无需重启；hub 重启与两个 agent 互不影响）
+（若 mesh 直连不可用，可先经 `ssh -J mesh-tencent google-vps-next` 跳板；token 文件由 agent 每次调用现读，无需重启；hub 重启与两个 agent 互不影响）

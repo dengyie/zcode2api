@@ -365,6 +365,12 @@ def clear() -> None:
         _inflight.clear()
         _current_day = _today()
         _restored = 0
+        if _persist_fh is not None:
+            try:
+                _persist_fh.close()
+            except OSError:
+                pass
+            _persist_fh = None
         if settings.REQLOG_PERSIST:
             try:
                 settings.REQLOG_PATH.write_text("", encoding="utf-8")

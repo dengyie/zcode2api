@@ -490,3 +490,65 @@ async def test_probe_skipped_when_no_candidate(fresh_app):
     from app import version_tracker as vt
 
     assert await vt._billing_probe_ok() is True
+
+
+@pytest.mark.asyncio
+async def test_failed_manifest_fetch_not_cached_for_fresh_window(fresh_app, monkeypatch):
+    """2026-12-05：manifest 拉取失败（ok=False）不得写入 300s 新鲜缓存，避免后续非 force 核验跳过重试。"""
+    tracker = VersionTracker()
+    calls = 0
+
+    async def _flaky():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return None
+        return VersionInfo(version=constants.CLIENT_APP_VERSION, release_name="ok")
+
+    monkeypatch.setattr(tracker, "fetch_remote_manifest", _flaky)
+    r1 = await tracker.check_and_sync()
+    assert r1["ok"] is False
+    assert tracker._last_result is None
+    r2 = await tracker.check_and_sync()
+    assert r2["ok"] is True
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_delayed_probe_persists_or_rolls_back_after_transient(fresh_app, monkeypatch):
+    """2026-12-05：瞬态放行未固化 zcode_billing_active_version 时，下轮同版复核成功则落库，拒绝则回滚基线。"""
+    from app import version_tracker as vt
+    from app.claim import ClaimError
+
+    fresh_app.set_setting("auto_sync_client_version", "false")
+    _add_billing_account(fresh_app, "delayed-probe")
+    billing_orig = constants.BILLING_APP_VERSION
+    try:
+        tracker = vt.VersionTracker()
+        mock_info = VersionInfo(version="4.1.9", release_name="v4.1.9")
+        monkeypatch.setattr(tracker, "fetch_remote_manifest", AsyncMock(return_value=mock_info))
+
+        monkeypatch.setattr("app.claim.preview_plans", AsyncMock(side_effect=ClaimError("ConnectError")))
+        await tracker.check_and_sync(force=True)
+        assert constants.BILLING_APP_VERSION == "4.1.9"
+        assert fresh_app.get_setting("zcode_billing_active_version") is None
+
+        # 下轮同版复核成功（非瞬态）→ 持久化 active version
+        monkeypatch.setattr("app.claim.preview_plans", AsyncMock(return_value=[]))
+        await tracker.check_and_sync(force=True)
+        assert fresh_app.get_setting("zcode_billing_active_version") == "4.1.9"
+
+        # 对照：瞬态后下轮复核遭遇上游明确拒绝 → 回滚至原基线
+        constants.BILLING_APP_VERSION = billing_orig
+        tracker2 = vt.VersionTracker()
+        mock_info2 = VersionInfo(version="4.2.0", release_name="v4.2.0")
+        monkeypatch.setattr(tracker2, "fetch_remote_manifest", AsyncMock(return_value=mock_info2))
+        monkeypatch.setattr("app.claim.preview_plans", AsyncMock(side_effect=ClaimError("ConnectError")))
+        await tracker2.check_and_sync(force=True)
+        assert constants.BILLING_APP_VERSION == "4.2.0"
+
+        monkeypatch.setattr("app.claim.preview_plans", AsyncMock(side_effect=ClaimError("rejected", code=1004)))
+        await tracker2.check_and_sync(force=True)
+        assert constants.BILLING_APP_VERSION == billing_orig
+    finally:
+        constants.BILLING_APP_VERSION = billing_orig

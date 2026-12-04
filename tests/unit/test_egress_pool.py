@@ -1848,3 +1848,124 @@ async def test_rebalance_debounce_gate_blocks_recovery_round(tp_mode, monkeypatc
     assert await pool.rebalance(acc, reason="second", ban=False) is False
     assert calls == ["first"], \
         f"去抖窗内预检未拦（锁内方法被调 {calls}）——恢复轮将架空去抖语义"
+
+
+@pytest.mark.asyncio
+async def test_tp_http_lowercases_headers_for_mutex_exhausted(tp_mode, monkeypatch):
+    """2026-12-05：Uvicorn/Starlette 下发小写 x-exhausted-reason，_tp_http 必须小写归一以便 tp_acquire 识别。"""
+    import io
+    import urllib.error
+    from email.message import Message
+
+    hdrs = Message()
+    hdrs["x-exhausted-reason"] = "mutex_exhausted"
+
+    class _MockOpener:
+        def open(self, req, timeout=15):
+            raise urllib.error.HTTPError(
+                req.full_url, 503, "busy", hdrs, io.BytesIO(b'{"detail":"busy"}'),
+            )
+
+    monkeypatch.setattr(egress_pool, "_NOPROXY", _MockOpener())
+    logs_seen: list[str] = []
+    monkeypatch.setattr("app.logs.warn", lambda tag, msg: logs_seen.append(msg))
+    acc = _account(acc_id="acc-hdr")
+    assert await egress_pool.tp_acquire(acc) is None
+    assert any("互斥占满" in m for m in logs_seen)
+
+
+@pytest.mark.asyncio
+async def test_rebalance_listeners_mode_returns_without_retry_sleep(monkeypatch):
+    """2026-12-05：listeners 模式下 rebalance 直接返回 False，不再 sleep TP_REBALANCE_RETRY_DELAY 后二刷。"""
+    monkeypatch.setattr(settings, "PER_ACCOUNT_EGRESS", True)
+    monkeypatch.setattr(settings, "EGRESS_SUPPLY", "listeners")
+    slept: list[float] = []
+
+    async def _fail_sleep(sec: float):
+        slept.append(sec)
+
+    monkeypatch.setattr(egress_pool.asyncio, "sleep", _fail_sleep)
+    pool = egress_pool.TetherPoolEgress()
+    assert await pool.rebalance(_account(acc_id="acc-l"), reason="test") is False
+    assert slept == []
+
+
+@pytest.mark.asyncio
+async def test_check_listener_never_resurrects_exhausted_account(monkeypatch):
+    """2026-12-05：listeners 探针红→绿波动不得把 EXHAUSTED 账号改写成 COOLING 再复活为 ACTIVE。"""
+    acc = _account(acc_id="acc-exh")
+    acc.status = Status.EXHAUSTED
+    monkeypatch.setattr(settings, "TP_HEALTH_FAIL_THRESHOLD", 1)
+
+    class _FakeStore:
+        updates = 0
+
+        @staticmethod
+        def update_account(a):
+            _FakeStore.updates += 1
+
+    import app.store as _st
+    monkeypatch.setattr(_st, "store", _FakeStore)
+    pool = egress_pool.TetherPoolEgress()
+
+    async def _bad(_acc):
+        return False
+
+    monkeypatch.setattr(pool, "health_once", _bad)
+    await pool._check_listener(acc)
+    assert acc.status == Status.EXHAUSTED
+    assert acc.id not in pool._listener_cooled
+
+    async def _good(_acc):
+        return True
+
+    monkeypatch.setattr(pool, "health_once", _good)
+    await pool._check_listener(acc)
+    assert acc.status == Status.EXHAUSTED
+    assert _FakeStore.updates == 0
+
+
+@pytest.mark.asyncio
+async def test_rebalance_round4_success_clears_probe_streak(tp_mode, monkeypatch):
+    """2026-12-05：round-4 新节点兜底成功时同样清零 _probe_fail_streak。"""
+    seq = iter([
+        {"node_name": "bad-1", "exit_ip": "1.1.1.1"},
+        {"node_name": "bad-2", "exit_ip": "1.1.1.2"},
+        {"node_name": "bad-3", "exit_ip": "1.1.1.3"},
+        {"node_name": "good-4", "exit_ip": "1.1.1.4"},
+    ])
+
+    async def fake_acquire(account, force_rebalance=False, extra_exclude=None):
+        return next(seq)
+
+    async def fake_ban(*a, **k):
+        return True
+
+    async def fake_snapshot():
+        return {}, set()
+
+    probes = iter([
+        (0, "down"),
+        (0, "down"),
+        (405, "<html>blocked</html>"),
+        (200, '{"ok":true}'),
+    ])
+
+    async def fake_probe(self, account, proxy_url, jwt):
+        return next(probes)
+
+    monkeypatch.setattr(egress_pool, "tp_acquire", fake_acquire)
+    monkeypatch.setattr(egress_pool, "tp_ban", fake_ban)
+    monkeypatch.setattr(egress_pool, "_tp_live_snapshot", fake_snapshot)
+    monkeypatch.setattr(egress_pool.TetherPoolEgress, "_probe_via", fake_probe)
+    monkeypatch.setattr(settings, "TP_GATEWAY_FAIL_ABORT", 0)
+    monkeypatch.setattr(settings, "TP_REBALANCE_DEBOUNCE", 0)
+
+    acc = _account(acc_id="acc-r4")
+    acc.egress_node = "orig"
+    pool = egress_pool.TetherPoolEgress()
+    pool._probe_fail_streak[acc.id] = 2
+    ok = await pool.rebalance(acc, reason="health_probe_fail", ban=False)
+    assert ok is True
+    assert acc.egress_node == "good-4"
+    assert acc.id not in pool._probe_fail_streak

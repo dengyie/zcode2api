@@ -162,7 +162,16 @@ def responses_to_chat(payload: dict) -> tuple[dict | None, str | None]:
     if isinstance(text_cfg, dict):
         fmt = text_cfg.get("format")
         if isinstance(fmt, dict) and fmt.get("type") in ("json_object", "json_schema"):
-            chat["response_format"] = fmt
+            if fmt.get("type") == "json_schema" and "schema" in fmt and "json_schema" not in fmt:
+                chat["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": str(fmt.get("name") or "response"),
+                        "schema": fmt["schema"],
+                    },
+                }
+            else:
+                chat["response_format"] = fmt
 
     return chat, None
 

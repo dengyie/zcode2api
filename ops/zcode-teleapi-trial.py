@@ -41,8 +41,9 @@ PIGEONW = ["clash-%d-pigeonw-%02d" % (300 + i, i) for i in range(1, 21)]
 RESULTS = "/personal/tebi-zcode-hub/zcode-teleapi-trial-results.jsonl"
 STATE = "/personal/tebi-zcode-hub/zcode-teleapi-trial-state.json"
 
+GW_HOST = os.environ.get("ZCODE_TP_GATEWAY", "10.144.144.32:9101")
 GW = ("http://" + TRIAL_ACCT + "__type_clash_proxy__region_us-west__tier_standard"
-      "__service_zcode-hub:tetherpool@127.0.0.1:9101")
+      "__service_zcode-hub:tetherpool@" + GW_HOST)
 GW_OPENER = urllib.request.build_opener(
     urllib.request.ProxyHandler({"http": GW, "https": GW}))
 
@@ -112,7 +113,7 @@ def pin_trial_node(target):
     other = [n for n in TRIAL_NODES if n != target]
     q = urllib.parse.urlencode({
         "service": "zcode-hub", "account_id": TRIAL_ACCT, "region": "us-west",
-        "type": "clash_proxy", "region_strict": "true", "avoid_banned": "true",
+        "egress_preference": "clash_proxy", "region_strict": "true", "avoid_banned": "true",
         "exclude_node": ",".join(PIGEONW + other),
         "force_rebalance": "true"})
     st, raw = swap.http(TP + "/v1/allocation/acquire?" + q, "POST", None,
@@ -170,7 +171,7 @@ def cycle(state):
                     "messages": [{"role": "user", "content": "hi"}]}),
         {"Authorization": "Bearer " + acc["jwt_token"],
          "Content-Type": "application/json",
-         "User-Agent": "ZCode/3.17.2"}, timeout=60)
+         "User-Agent": "ZCode/%s" % zc.client_app_version()}, timeout=60)
     low = raw2.lstrip().lower()
     kind = "HTML-EDGE" if (low.startswith("<!doctype") or "<html" in low[:200]) else "JSON-APP"
     code2 = ""

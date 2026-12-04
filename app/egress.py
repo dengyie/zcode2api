@@ -62,7 +62,7 @@ def proxy_url(url_or_host: str | None = None) -> str | None:
     hosts = _proxy_map()
     scheme = "https"
     if url_or_host:
-        scheme = urlsplit(url_or_host).scheme if "//" in url_or_host else ""
+        scheme = urlsplit(url_or_host).scheme if "//" in url_or_host else "https"
         if scheme not in ("http", "https"):
             scheme = ""
     for key in ((scheme,) if scheme else ()) + ("all",):
@@ -117,7 +117,11 @@ def _mount_key(entry: str) -> tuple[re.Pattern[str] | None, int | None, str]:
         raw = f"all://*{entry}"
     parts = urlsplit(raw)
     scheme = "" if parts.scheme == "all" else parts.scheme
-    return _host_pattern(parts.hostname or ""), parts.port, scheme
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return _host_pattern(parts.hostname or ""), port, scheme
 
 
 def no_proxy_covers(url_or_host: str) -> bool:

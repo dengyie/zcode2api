@@ -182,8 +182,9 @@ def clear_model(account_id: str, model: str) -> None:
     清了只会重演一次必然失败的 1005）。
     """
     k = _key(account_id, model)
-    _plan_model_exhausted.pop(k, None)
-    _persist(k, None)
+    with _lock:
+        _plan_model_exhausted.pop(k, None)
+        _persist(k, None)
 
 
 def clear_account(account_id: str) -> None:
@@ -198,6 +199,7 @@ def clear_account(account_id: str) -> None:
     = 内存 cooling、盘已清，重启失忆（正是 2.7.55 本模块要根除的形态）。
     表只有主键点写（µs 级），持锁写盘无实际竞争面。
     """
+    _ensure_loaded()
     with _lock:
         keys = [k for k in _plan_model_exhausted if k.split("\n", 1)[0] == account_id]
         for k in keys:

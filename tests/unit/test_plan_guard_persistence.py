@@ -177,3 +177,13 @@ class TestConcurrencyContract:
         # 二次 warm 幂等（_loaded 已置位，直接返回）
         plan_guard.warm()
         assert plan_guard.cooling("acc-w", "GLM-5.3")
+
+    def test_clear_account_before_load_clears_db(self, tmp_path):
+        """2026-12-05：重启后尚未 warm/cooling 时直接调 clear_account，也必须先载盘再连盘清除。"""
+        plan_guard.note("acc-pre", "GLM-5.4", time.time() + 1800)
+        plan_guard._plan_model_exhausted.clear()
+        plan_guard._loaded = False
+
+        plan_guard.clear_account("acc-pre")
+        assert self._db_rows(tmp_path) == []
+        assert not plan_guard.cooling("acc-pre", "GLM-5.4")

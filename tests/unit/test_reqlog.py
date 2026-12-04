@@ -153,6 +153,25 @@ class TestPersistence:
         assert persist_env.read_text() == ""
         assert reqlog.snapshot() == []
 
+    def test_clear_closes_persist_fh_before_truncate(self, persist_env):
+        """2026-12-05：reqlog.clear() 必须在截断前关闭并置空 _persist_fh，防句柄续写空洞。"""
+        reqlog.begin("cl-1", "messages", "m", False, "")
+        reqlog.finish_ok("cl-1")
+        assert reqlog._persist_fh is not None
+        reqlog.clear()
+        assert reqlog._persist_fh is None
+        assert persist_env.read_text(encoding="utf-8") == ""
+
+        reqlog.begin("cl-2", "messages", "m", False, "")
+        reqlog.finish_ok("cl-2")
+        lines = [
+            json.loads(line)
+            for line in persist_env.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert [e["req_id"] for e in lines] == ["cl-2"]
+        reqlog.shutdown_flush()
+
     def test_restore_disabled_when_off(self, tmp_path, monkeypatch):
         monkeypatch.setattr(reqlog.settings, "REQLOG_PERSIST", False)
         monkeypatch.setattr(reqlog.settings, "REQLOG_PATH", tmp_path / "x.jsonl")

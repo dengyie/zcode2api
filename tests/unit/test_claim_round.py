@@ -20,6 +20,17 @@ import pytest
 from app.claim import ClaimRoundManager
 
 
+@pytest.fixture(autouse=True)
+def _no_remote_version_check(monkeypatch):
+    """单测隔离：避免 ClaimRoundManager._round 调 version_tracker 打外网阻塞 15s/次。"""
+    from app import version_tracker as vt_mod
+
+    async def _noop_check(*, force: bool = False):
+        return {"ok": True}
+
+    monkeypatch.setattr(vt_mod.version_tracker, "check_and_sync", _noop_check)
+
+
 class _FakeAccount:
     def __init__(self, aid: str, *, billing: bool):
         self.id = aid
@@ -736,3 +747,82 @@ async def test_round_budget_starved_accounts_lead_next_round(monkeypatch):
     assert visited == ["acc-0", "acc-1", "acc-2"], \
         f"饿号未按饥饿时刻排队首（排序方向回归）: {visited}"
     assert mgr._starved_at == {}, "被服务的饿号标记未清（饿一次补一次失效）"
+
+
+@pytest.mark.asyncio
+async def test_round_persists_clears_expired_holds_loaded_on_startup(fresh_app, monkeypatch):
+    """2026-12-05：启动从 SQLite 回读已过期 holds 时，_holds_persisted 必须同步初始化，
+    否则过期清理后 _persist_holds 对比空影子看不到差集，meta 键永远滞留不删除。"""
+    import app.claim as claim_module
+
+    acc = fresh_app.add_account("zai", "expired-hold", "h1.eyJzdWIiOiJhIn0.sig")
+    expired_ms = round((time.time() - 60) * 1000)
+    fresh_app.set_setting(f"{ClaimRoundManager._HOLDS_META_KEY}:{acc.id}",
+                          f'{{"p-exp":{expired_ms}}}')
+    monkeypatch.setattr("app.store.store", fresh_app)
+
+    async def fake_auto_claim(account, *, skip_plan_ids=None):
+        return []
+
+    monkeypatch.setattr(claim_module, "auto_claim_all_plans", fake_auto_claim)
+    mgr = ClaimRoundManager()
+    assert acc.id in mgr._holds_persisted
+    await mgr._round()
+    assert fresh_app.get_setting(f"{ClaimRoundManager._HOLDS_META_KEY}:{acc.id}") == ""
+
+
+@pytest.mark.asyncio
+async def test_round_starved_tie_break_orders_earliest_first(monkeypatch):
+    """2026-12-05：多号均在上轮饥饿时，按 _starved_at 先后排序（早被跳过者优先）。"""
+    import app.claim as claim_module
+    from app import settings
+
+    accounts = [_FakeAccount(f"acc-{i}", billing=True) for i in range(3)]
+    monkeypatch.setattr("app.store.store", _fake_store(accounts))
+    monkeypatch.setattr(settings, "CLAIM_ROUND_BUDGET", 0)
+    monkeypatch.setattr(settings, "CLAIM_ROUND_CONCURRENCY", 1)
+
+    mgr = ClaimRoundManager()
+    mgr._starved_at = {"acc-2": 10.0, "acc-1": 20.0}
+    visited: list[str] = []
+
+    async def spy_auto(acc, *, skip_plan_ids=None):
+        visited.append(acc.id)
+        return []
+
+    monkeypatch.setattr(claim_module, "auto_claim_all_plans", spy_auto)
+    await mgr._round()
+    assert visited == ["acc-2", "acc-1", "acc-0"]
+
+
+@pytest.mark.asyncio
+async def test_round_persists_holds_when_gather_cancelled(fresh_app, monkeypatch):
+    """2026-12-05：gather() 期间收到 CancelledError 时，try/finally 必须落盘已完成账号的 1005 退避。"""
+    import app.claim as claim_module
+
+    a1 = fresh_app.add_account("zai", "done-acc", "h1.eyJzdWIiOiJhIn0.sig")
+    fresh_app.add_account("zai", "slow-acc", "h1.eyJzdWIiOiJiIn0.sig")
+    monkeypatch.setattr("app.store.store", fresh_app)
+    monkeypatch.setattr(claim_module.settings, "CLAIM_ROUND_CONCURRENCY", 2)
+
+    entered_a2 = asyncio.Event()
+    future_ms = round((time.time() + 3600) * 1000)
+
+    async def fake_auto_claim(acc, *, skip_plan_ids=None):
+        if acc.id == a1.id:
+            return [{"account_id": acc.id, "account_name": acc.name, "ok": False,
+                     "plan_id": "p-1", "code": 1005, "next_at": future_ms}]
+        entered_a2.set()
+        await asyncio.sleep(60)
+        return []
+
+    monkeypatch.setattr(claim_module, "auto_claim_all_plans", fake_auto_claim)
+    mgr = ClaimRoundManager()
+    task = asyncio.create_task(mgr._round())
+    await entered_a2.wait()
+    await asyncio.sleep(0.02)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    raw = fresh_app.get_setting(f"{ClaimRoundManager._HOLDS_META_KEY}:{a1.id}")
+    assert raw and str(future_ms) in raw

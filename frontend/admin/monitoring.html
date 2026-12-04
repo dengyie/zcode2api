@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>zcode-hub · 请求监控</title>
   <link href="https://cdn.jsdelivr.net/npm/geist@1.0.0/dist/fonts/geist-sans/style.css" rel="stylesheet">
-  <link href="css/app.css?v=2.7.57" rel="stylesheet">
+  <link href="css/app.css?v=2.7.58" rel="stylesheet">
   <script src="https://cdn.tailwindcss.com"></script>
   <script>tailwind = { config: { corePlugins: { preflight: false }, darkMode: "class" } };</script>
-  <script type="module" src="vendor/UiIcon.js?v=2.7.57"></script>
-  <script type="module" src="vendor/StatusIndicator.js?v=2.7.57"></script>
-  <script type="module" src="vendor/ThemeToggle.js?v=2.7.57"></script>
-  <script type="module" src="vendor/ToastStack.js?v=2.7.57"></script>
-  <script type="module" src="vendor/EmptyState.js?v=2.7.57"></script>
+  <script type="module" src="vendor/UiIcon.js?v=2.7.58"></script>
+  <script type="module" src="vendor/StatusIndicator.js?v=2.7.58"></script>
+  <script type="module" src="vendor/ThemeToggle.js?v=2.7.58"></script>
+  <script type="module" src="vendor/ToastStack.js?v=2.7.58"></script>
+  <script type="module" src="vendor/EmptyState.js?v=2.7.58"></script>
 
 </head>
 <body>
@@ -71,15 +71,15 @@
   <div class="acct-list" id="list"></div>
 </main>
 
-<script src="js/config.js?v=2.7.57"></script>
-<script src="js/auth.js?v=2.7.57"></script>
-<script src="js/toast.js?v=2.7.57"></script>
-<script src="js/header.js?v=2.7.57"></script>
+<script src="js/config.js?v=2.7.58"></script>
+<script src="js/auth.js?v=2.7.58"></script>
+<script src="js/toast.js?v=2.7.58"></script>
+<script src="js/header.js?v=2.7.58"></script>
 <script>
 let entries = [];
 let tab = 'live';
 const state = { range: 'today', status: 'all', q: '', keep: 500 };
-let pollTimer = null;
+let pollTimer = null, _loading = false, _lastTotal = -1;
 
 const $ = id => document.getElementById(id);
 
@@ -140,10 +140,11 @@ function renderStats(list){
   $('s-calls').textContent=total;
   const st=state.stats;
   const persistTag=st&&st.persist
-    ? ` · <span title="持久化 ${esc(st.file)} · 启动恢复 ${st.restored||0} 条">💾 已持久化${st.restored?`（恢复 ${st.restored}）`:''}</span>`
+    ? ` · <span title="持久化 ${esc(st.file)} · 启动恢复 ${esc(st.restored||0)} 条">💾 已持久化${st.restored?`（恢复 ${esc(st.restored)}）`:''}</span>`
     : ' · 重启清零';
-  $('s-calls-sub').textContent=`进行中 ${inflight} · 内存保留 ${state.keep} 条${persistTag}`;
-  $('s-rate').textContent=total?(ok/(ok+fail||1)*100).toFixed(1)+'%':'—';
+  $('s-calls-sub').innerHTML=`进行中 ${esc(inflight)} · 内存保留 ${esc(state.keep)} 条${persistTag}`;
+  const done=ok+fail;
+  $('s-rate').textContent=done?(ok/done*100).toFixed(1)+'%':'—';
   $('s-rate-sub').textContent=`成功 ${ok}`;
   $('s-fail').textContent=fail;
   $('s-fail-sub').textContent=fail?'点击「失败」筛选查看':'';
@@ -161,13 +162,13 @@ function renderStats(list){
   const buckets=new Array(30).fill(0);
   for(const e of list){
     const m=Math.floor(e.ts/60);
-    const idx=30-(now-m);
+    const idx=29-(now-m);
     if(idx>=0&&idx<30)buckets[idx]++;
   }
   $('s-calls-spark').innerHTML=spark(buckets,'var(--amber)');
   $('live-count').textContent=total;
   staggerCards();
-  popStatNumbers();
+  if(total!==_lastTotal){_lastTotal=total;popStatNumbers();}
 }
 
 function statusCell(e){
@@ -179,7 +180,7 @@ function statusCell(e){
 
 function tickbarHtml(items){
   if(!items.length)return '<span class="tickbar-empty">—</span>';
-  return `<span class="tickbar">${items.map(e=>`<i class="${e.ok===true?'ok':e.ok===false?'bad':''}" title="${esc(fmtTs(e.ts))} ${e.ok===true?'成功':e.ok===false?esc(e.error||'失败'):'进行中'}"></i>`).join('')}</span>`;
+  return `<span class="tickbar">${items.map(e=>`<i class="${e.ok===true?'ok':e.ok===false?'bad':''}" title="${esc(fmtTs(e.ts))} ${esc(e.ok===true?'成功':e.ok===false?(e.error||'失败'):'进行中')}"></i>`).join('')}</span>`;
 }
 
 function renderAgg(key){
@@ -252,11 +253,15 @@ function onSearch(v){state.q=v;render();}
 function onStatus(v){state.status=v;render();}
 
 async function load(){
-  const res=await api('GET','/monitoring');
-  entries=res.entries||[];
-  state.keep=res.keep||500;
-  if(res.stats)state.stats=res.stats;
-  render();
+  if(_loading)return;
+  _loading=true;
+  try{
+    const res=await api('GET','/monitoring');
+    entries=res.entries||[];
+    state.keep=res.keep||500;
+    if(res.stats)state.stats=res.stats;
+    render();
+  }finally{_loading=false;}
 }
 function doRefresh(){load().catch(()=>showToast('加载失败','error'));}
 async function doClear(){

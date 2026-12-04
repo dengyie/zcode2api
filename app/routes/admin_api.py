@@ -123,6 +123,7 @@ async def delete_accounts(ids: list[str] = Body(...)):
     from .gateway import clear_key_no_balance
 
     deleted = 0
+    deleted_ids: list[str] = []
     for aid in ids:
         acc = store.find_any(aid)
         if acc and store.remove_account(acc.provider, aid):
@@ -160,10 +161,11 @@ async def delete_accounts(ids: list[str] = Body(...)):
                 except Exception as err:  # noqa: BLE001 - 释放失败不阻断删除
                     logs.warn("egress_pool", f"TP 分配释放异常 zh-{aid}: {err!r}")
             deleted += 1
+            deleted_ids.append(aid)
     if deleted:
-        # 审计留痕（2026-11-21 review P2）：删号是高危操作，只落数量与 id，
+        # 审计留痕（2026-11-21 review P2）：删号是高危操作，只落实际删除数量与 id，
         # 不落任何凭证内容
-        logs.warn("admin", f"删除账号 ×{deleted}: {', '.join(ids)}")
+        logs.warn("admin", f"删除账号 ×{deleted}: {', '.join(deleted_ids)}")
     return {"deleted": deleted}
 
 
@@ -540,31 +542,43 @@ async def claim_preview(account_id: str | None = None):
 
     先上报激活事件（zcode-switch claim_refresh 同形，模拟官方客户端当日活跃；
     疑似活动投放资格信号），上报失败不阻断 preview。
+    2026-12-05：全池查询改为有界并发（Semaphore(CLAIM_ROUND_CONCURRENCY)），避免
+    多账号串行总耗时越过 Cloudflare Tunnel 100s 超时。
     """
     ids = [account_id] if account_id else None
-    out = []
-    for acc in _jwt_accounts(ids):
+    accounts = _jwt_accounts(ids)
+    sem = asyncio.Semaphore(max(1, int(settings.CLAIM_ROUND_CONCURRENCY)))
+
+    async def _preview_one(acc) -> dict:
         blocked = billing_block_reason(acc, action="上游查询")
         if blocked:
-            out.append({"account_id": acc.id, "account_name": acc.name,
-                        "plans": [], "error": blocked,
-                        "activated": False, "activation_error": None})
-            continue
-        try:
-            activation_error = await report_activation_events(acc)
-        except Exception as err:  # noqa: BLE001 - 上报失败不阻断 preview
-            activation_error = str(err)
-        try:
-            plans = await preview_plans(acc)
-            out.append({"account_id": acc.id, "account_name": acc.name,
-                        "plans": plans, "error": None,
-                        "activated": activation_error is None,
-                        "activation_error": activation_error})
-        except ClaimError as err:
-            out.append({"account_id": acc.id, "account_name": acc.name,
-                        "plans": [], "error": str(err),
-                        "activated": activation_error is None,
-                        "activation_error": activation_error})
+            return {
+                "account_id": acc.id, "account_name": acc.name,
+                "plans": [], "error": blocked,
+                "activated": False, "activation_error": None,
+            }
+        async with sem:
+            try:
+                activation_error = await report_activation_events(acc)
+            except Exception as err:  # noqa: BLE001 - 上报失败不阻断 preview
+                activation_error = str(err)
+            try:
+                plans = await preview_plans(acc)
+                return {
+                    "account_id": acc.id, "account_name": acc.name,
+                    "plans": plans, "error": None,
+                    "activated": activation_error is None,
+                    "activation_error": activation_error,
+                }
+            except ClaimError as err:
+                return {
+                    "account_id": acc.id, "account_name": acc.name,
+                    "plans": [], "error": str(err),
+                    "activated": activation_error is None,
+                    "activation_error": activation_error,
+                }
+
+    out = list(await asyncio.gather(*[_preview_one(acc) for acc in accounts]))
     return {"preview": out}
 
 
@@ -759,12 +773,21 @@ async def claim_manual(payload: dict = Body(...)):
                 "summary": {"ok": 0, "fail": 1}}
 
     try:
-        result = await claim_with_captcha(acc, verify_param, region, plan_id)
+        async with account_claim_lock(acc.id):
+            result = await claim_with_captcha(acc, verify_param, region, plan_id)
     except ClaimError as err:
-        return {"outcomes": [{"account_id": acc.id, "account_name": acc.name,
-                              "ok": False, "message": str(err)}],
+        outcome = {"account_id": acc.id, "account_name": acc.name,
+                   "ok": False, "message": str(err)}
+        if err.code != -1:
+            outcome["code"] = err.code
+        if err.next_at:
+            outcome["next_at"] = err.next_at
+        return {"outcomes": [outcome],
                 "summary": {"ok": 0, "fail": 1}}
-    await refresh_accounts([acc])
+    try:
+        await refresh_accounts([acc])
+    except Exception as refresh_err:  # noqa: BLE001 - 额度刷新失败不掩盖领取成功
+        logs.warn("claim", f"账号 {acc.name} 手动领取成功但额度刷新失败: {refresh_err!r}")
     return {"outcomes": [{"account_id": acc.id, "account_name": acc.name,
                           "ok": True, **result}],
             "summary": {"ok": 1, "fail": 0}}
@@ -856,7 +879,7 @@ async def update_settings(payload: dict = Body(...)):
         except (TypeError, ValueError):
             raise HTTPException(400, "刷新间隔必须是非负整数") from None
         store.set_setting("quota_refresh_interval", str(interval))
-    # account_concurrency 已写死（2026-11-04 起；现值 10，见 settings.py），
+    # account_concurrency 已写死（2026-11-04 起；现值 3，见 settings.py），
     # 不再接受后台修改；PUT 中携带该键直接忽略（不报错，兼容旧前端 payload）
     if "claim_round_interval" in payload:
         try:

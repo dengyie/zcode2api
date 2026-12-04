@@ -78,13 +78,14 @@ def _event_headers(profile, jwt_token: str | None = None) -> dict[str, str]:
 async def post_activation_event(profile, user_id: str, element: str,
                                 timeout: float = _TIMEOUT,
                                 proxy: str | None = None,
-                                jwt_token: str | None = None) -> None:
+                                jwt_token: str | None = None,
+                                attempts: int | None = None) -> None:
     """单条激活事件上报（登录态时附带 Bearer JWT，与 ZCode 4.1.2 对齐）。
 
     HTTP >= 400 或业务码非 0 抛 RuntimeError，文案含定位信息（"HTTP 500" /
-    "业务码异常"）；httpx.HTTPError 重试 3 次（2s/4s 阶梯）后原样上抛 ——
-    容错策略（中止/继续）由调用方定。仅重试传输层瞬态（TransportError），
-    HTTP 4xx/5xx 与业务码异常不重试（服务端明确应答 = 重发无意义）。
+    "业务码异常"）；httpx.HTTPError 默认重试 3 次（2s/4s 阶梯）后原样上抛 ——
+    调用方（如 install._retry_transient）可通过 attempts=1 关闭内层重试防止
+    阶梯叠加。仅重试传输层瞬态（TransportError），HTTP 4xx/5xx 与业务码异常不重试。
 
     出口跟随 settings.BILLING_EGRESS（2026-11-13 起）：激活上报是领取链路的
     资格信号，必须与 billing/claim 同出口（历史 2.7.16 实锤：不同出口 →
@@ -92,13 +93,14 @@ async def post_activation_event(profile, user_id: str, element: str,
     直连被 billing 风控拒，全链路切家宽代理后 7/7 号领取成功）。
     per-account 出口隔离（2.7.36）：`proxy` 传账号绑定代理时优先。
     """
+    max_attempts = max(1, attempts) if attempts is not None else _ATTEMPTS
     if proxy:
         client_kw = {"proxy": proxy, "trust_env": False}
     else:
         trust_env = settings.BILLING_EGRESS == egress.PROXY
         client_kw = {"trust_env": trust_env}
     async with httpx.AsyncClient(timeout=timeout, **client_kw) as client:
-        for attempt in range(1, _ATTEMPTS + 1):
+        for attempt in range(1, max_attempts + 1):
             try:
                 res = await client.post(
                     settings.ZCODE_EVENT_REPORT_URL,
@@ -106,13 +108,13 @@ async def post_activation_event(profile, user_id: str, element: str,
                     json=build_activation_event_body(element, profile, user_id))
                 break
             except httpx.TransportError as err:
-                if attempt >= _ATTEMPTS:
+                if attempt >= max_attempts:
                     raise
                 wait = 2 * attempt
                 from . import logs
                 logs.info(_RETRY_LOG_TAG,
                           f"激活上报 {element} 瞬态网络错误（{type(err).__name__}），"
-                          f"{wait}s 后重试（{attempt}/{_ATTEMPTS - 1}）")
+                          f"{wait}s 后重试（{attempt}/{max_attempts - 1}）")
                 await asyncio.sleep(wait)
         assert res is not None  # 循环必经 break/raise
     if res.status_code >= 400:

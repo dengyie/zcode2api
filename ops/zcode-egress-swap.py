@@ -28,8 +28,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-TP_BASE = "http://127.0.0.1:9100"          # 云端控制面（tebi port_forward）
-GATEWAY_HINT = "127.0.0.1:9101"            # 割接后 hub HTTPS_PROXY 指向（仅日志提示用）
+TP_BASE = os.environ.get("ZCODE_TP_API", "http://10.144.144.32:9100")          # 云端控制面（默认经 mesh 直连 tebi）
+GATEWAY_HINT = os.environ.get("ZCODE_TP_GATEWAY", "10.144.144.32:9101")    # 割接后 hub HTTPS_PROXY 指向（仅日志提示用）
 MIHOMO = "http://127.0.0.1:9090"
 MIHOMO_SECRET_FILE = "/personal/clash/.controller-secret"
 GRP = "zcode-us-residential"
@@ -170,10 +170,28 @@ def account_egress_url(account_id):
     return json.loads(row[0]).get("egress")
 
 
-def group_for_listener(egress_url):
-    """http://127.0.0.1:11031 → zcode-acc-01（端口即组序号）。"""
+def _probe_user_agent():
+    """优先从 hub constants 读活跃客户端版本，避免 UA 长期钉死旧版。"""
     try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("zconstants", "/data/zcode-hub/app/app/constants.py")
+        if spec and spec.loader:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return "ZCode/%s" % mod.client_app_version()
+    except Exception:
+        pass
+    return "ZCode/4.1.2"
+
+
+def group_for_listener(egress_url):
+    """http://127.0.0.1:11031 → zcode-acc-01（端口即组序号；非 listener 端口返回 None）。"""
+    try:
+        if not egress_url or ":tetherpool@" in str(egress_url):
+            return None, None
         port = int(str(egress_url).rsplit(":", 1)[1])
+        if port < PER_ACCOUNT_PORT_BASE:
+            return None, None
         return "zcode-acc-%02d" % (port - PER_ACCOUNT_PORT_BASE + 1), port
     except (ValueError, IndexError):
         return None, None
@@ -308,7 +326,7 @@ def direct_probe(jwt, proxy=PROXY):
                                    "messages": [{"role": "user", "content": "hi"}]}),
                        {"Authorization": "Bearer " + jwt,
                         "Content-Type": "application/json",
-                        "User-Agent": "ZCode/3.17.2"},
+                        "User-Agent": _probe_user_agent()},
                        timeout=30, via_proxy=True, _opener=_opener(proxy))
     except Exception as exc:
         return 0, "PROBE-FAIL", f"{type(exc).__name__}: {exc}"[:140]
@@ -340,9 +358,10 @@ def get_db_secrets():
         row = con.execute(
             "SELECT data FROM accounts WHERE status='active' AND enabled=1 "
             "ORDER BY json_extract(data,'$.last_used_at') DESC LIMIT 1").fetchone()
-        jwt = json.loads(row[0])["jwt_token"]
-        key = con.execute(
-            "SELECT value FROM meta WHERE key='gateway_key'").fetchone()[0]
+        jwt = json.loads(row[0]).get("jwt_token") or "" if row else ""
+        key_row = con.execute(
+            "SELECT value FROM meta WHERE key='gateway_key'").fetchone()
+        key = key_row[0] if key_row else ""
     finally:
         con.close()
     return jwt, key
@@ -358,7 +377,7 @@ def swap(state, hit):
     （节点死亡/不可达——本地换钉即可，TP 自有健康体系会标 dead，不做隔离）。
     """
     egress_url = account_egress_url(hit.get("account_id") or "")
-    if egress_url and ":9101@" in egress_url:
+    if egress_url and ":tetherpool@" in egress_url:
         # 2.7.39 TP 供给：hub 内自治 rebalance（egress_pool），agent 的 mihomo
         # 换钉对本账号不再是数据面——跳过避免告警噪音。返回 None 让调用方
         # 不消耗冷却/每日配额（hub 自治触发器已在 hub 侧处理，review 2026-11-15）
@@ -535,7 +554,7 @@ def _swap_shared(state, hit):
     new_tp = None
     for attempt in (1, 2):
         qd = {"service": SERVICE, "account_id": ACCOUNT, "region": "us-west",
-              "type": "clash_proxy", "region_strict": "true",
+              "egress_preference": "clash_proxy", "region_strict": "true",
               "avoid_banned": "true", "avoid_same_isp": "true",
               "force_rebalance": "true"}
         if avoid_cidrs:
@@ -737,7 +756,7 @@ def cycle(state):
         per = {}
         for h in conn_hits:
             eg = account_egress_url(h["account_id"]) or ""
-            if eg and ":9101@" in eg:
+            if eg and ":tetherpool@" in eg:
                 continue
             per[h["account_id"]] = per.get(h["account_id"], 0) + 1
         if per:

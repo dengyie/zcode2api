@@ -5,8 +5,8 @@
 ## 项目一句话
 
 ZCode（Z.AI Coding Plan）账号运营 + Anthropic/OpenAI 协议反代一体机。
-线上 = tebi 主机 `zcode-hub`（supervisord，127.0.0.1:8790，公网经 CF Tunnel `zcode.mangoqwq.com`）。
-**pxed 是冻结回滚件，勿部署**。权威运维手册：Obsidian vault `Note/Infra/pxed zcode-hub 部署与运维`。
+线上 = `google-vps-next` 主机（supervisord `gcp-zcode-hub`，`127.0.0.1:8790`，公网经 CF Tunnel `zcode.mangoqwq.com`）。
+**`tebi`（2026-12-04 割接保留）与 `pxed` 均为冻结回滚件，勿部署**。权威运维手册：Obsidian vault `Note/Infra/pxed zcode-hub 部署与运维`。
 
 ## 测试 / Lint
 
@@ -26,9 +26,9 @@ python -m ruff check app tests      # line-length 110，E501 忽略
 1. bump `app/settings.py` 的 `APP_VERSION`
 2. 全量 pytest + ruff 绿
 3. commit（格式 `feat|fix|test|docs|refactor|chore(scope): ...`）→ push GitHub `dengyie/zcode2api`
-4. `scripts/deploy-backend.sh`（tebi，tar 管道 + 自动备份 + 原子换目录 + /meta 冒烟）
+4. `scripts/deploy-backend.sh`（google-vps-next，tar 管道 + 自动备份 + 原子换目录 + /meta 冒烟）
    或 `scripts/deploy-frontend.sh`（零重启）
-5. 线上冒烟：`/meta` 版本号 + 一次真实 `/v1/messages`（回滚 = tebi `/data/zcode-hub/app.old` 换回 + restart）
+5. 线上冒烟：`/meta` 版本号 + 一次真实 `/v1/messages`（回滚 = google-vps-next `/data/zcode-hub/app/app.old` 换回 + `sudo supervisorctl restart gcp-zcode-hub`）
 
 ## 已拍板语义（勿"顺手"改）
 
@@ -40,5 +40,5 @@ python -m ruff check app tests      # line-length 110，E501 忽略
 
 ## ops/
 
-`ops/` 下是 tebi 常驻运维 agent 的版本化正本（TetherPool 封禁换出口 / teleapi 实测探针），
+`ops/` 下是部署在 `google-vps-next` `/personal/tebi-zcode-hub/` 常驻运维 agent 的版本化正本（TetherPool 封禁换出口 / teleapi 实测探针），
 同步方式见 `ops/README.md`。

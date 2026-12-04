@@ -906,7 +906,11 @@ class ClaimRoundManager:
         # 每次重启都会对全部 1005 等待期套餐重发 claim（烧一枚验证码求解 +
         # 一次 billing/claim POST 后重收 1005）。落 store meta，启动回读。
         self._claim_holds: dict[str, dict[str, int]] = self._load_holds()
-        self._holds_persisted: dict[str, dict[str, int]] = {}  # 已落库影子（增量写盘）
+        # 已落库影子（增量写盘）：启动必须与 _claim_holds 同源初始化，否则重启后
+        # 已过期/被清空的 holds 条目不会触发清空写盘，meta 键永久滞留。
+        self._holds_persisted: dict[str, dict[str, int]] = {
+            aid: dict(pl) for aid, pl in self._claim_holds.items()
+        }
         # 账号 → 上次被预算跳过的 monotonic 时刻（轮转公平排序键，2026-11-22）
         self._starved_at: dict[str, float] = {}
         # 无可服务账号的告警只在状态变化时发（持续故障期不逐轮刷屏）
@@ -978,10 +982,11 @@ class ClaimRoundManager:
             logs.info("claim", f"轮次前官方版本核验跳过（{err}）")
 
         now_ms = time.time() * 1000
-        # 退避表先清过期项（next_at 已过的恢复本轮重试）
+        # 退避表先清过期项（next_at 已过的恢复本轮重试），并剔除已空账号项以便增量清盘
         holds = {
-            aid: {pid: at for pid, at in pl.items() if at > now_ms}
+            aid: valid
             for aid, pl in self._claim_holds.items()
+            if (valid := {pid: at for pid, at in pl.items() if at > now_ms})
         }
         self._claim_holds = holds
         # 轮级 wall-clock 预算（2.7.68）：单号最坏 ≈90 分钟（求解长尾 × 换绑链），
@@ -999,7 +1004,7 @@ class ClaimRoundManager:
         # 服务（含执行失败）即清除标记 = 「饿一次补一次」，饥饿不跨轮累积。
         # 迭代二 F1 实证：原先 sort(key=_starved_at.get(a.id, 0.0)) 升序把
         # 饿号（monotonic 恒正）排到未饿号（0.0）之后，方向恰反 = 修复无效。
-        accounts.sort(key=lambda a: (a.id not in self._starved_at,))
+        accounts.sort(key=lambda a: (a.id not in self._starved_at, self._starved_at.get(a.id, 0.0)))
 
         async def _claim_one(acc: Account, acc_holds: dict[str, int]) -> bool:
             """单账号领取段：预算内执行 + 退避表更新 + 入账刷新。返回是否入账。"""
@@ -1071,22 +1076,19 @@ class ClaimRoundManager:
                 if await _claim_one(acc, holds.get(acc.id, {})):
                     claimed += 1
 
-        await asyncio.gather(*[_worker(acc) for acc in accounts], return_exceptions=True)
-        if skipped_by_budget:
-            logs.info("claim",
-                      f"本轮 {skipped_by_budget} 个账号因轮级预算耗尽未执行"
-                      f"（下拍续领·下轮队首优先）")
-        if claimed:
-            logs.ok("claim", f"自动领取轮完成: {claimed} 个账号有新套餐入账")
-        # 退避表增量落库（2026-11-22 review P2；迭代二 F5 补取消路径）：
-        # 重启不再失忆，等待期套餐不因发版/SIGKILL 重启白烧求解+claim 流量。
-        # finally 收口——优雅重启落在 19 点窗口内时 gather 被 cancel，此前
-        # 本轮已更新的 1005 next_at 全部不落库 = 修复初衷恰好失效。
         try:
+            await asyncio.gather(*[_worker(acc) for acc in accounts], return_exceptions=True)
+            if skipped_by_budget:
+                logs.info("claim",
+                          f"本轮 {skipped_by_budget} 个账号因轮级预算耗尽未执行"
+                          f"（下拍续领·下轮队首优先）")
+            if claimed:
+                logs.ok("claim", f"自动领取轮完成: {claimed} 个账号有新套餐入账")
+        finally:
+            # 退避表增量落库（2026-11-22 review P2；2026-12-05 收口）：
+            # 包在 try/finally 中保证优雅停机 cancel gather() 时，本轮已更新的
+            # 1005 next_at 退避记忆仍能持久化到 store。
             self._persist_holds(holds)
-        except asyncio.CancelledError:
-            self._persist_holds(holds)
-            raise
 
     async def _loop(self) -> None:
         from .store import store
