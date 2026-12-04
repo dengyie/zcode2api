@@ -14,8 +14,10 @@
 | [03-data-formats.md](development/03-data-formats.md) | DB schema、凭证存储 v2、enc:v1 编解码、.zsb 包格式 | 开发 |
 | [04-api-spec.md](development/04-api-spec.md) | 网关 API（Anthropic/OpenAI/Responses）+ 管理 API 规范 | 开发/调用方 |
 | [05-upstream-protocols.md](development/05-upstream-protocols.md) | 上游协议参考：OAuth/对话/计费/领取/验证码/风控 | 开发 |
-| [06-dev-guide.md](development/06-dev-guide.md) | 环境搭建、编码规范、测试运行、构建与部署（含 tebi 约定） | 开发 |
-| [07-roadmap.md](development/07-roadmap.md) | 四阶段路线图、里程碑与依赖关系 | 全体 |
+| [06-dev-guide.md](development/06-dev-guide.md) | 环境搭建、编码规范、测试运行、构建与部署（含早期 tebi 约定，现网见 08） | 开发 |
+| [07-roadmap.md](development/07-roadmap.md) | 建仓四阶段路线图、里程碑与依赖关系（历史对照） | 全体 |
+| [08-current-architecture-guide.md](development/08-current-architecture-guide.md) | **现行系统架构与开发速览**（v2.7.95 / 模块地图 / 不变量 / google-vps-next 拓扑） | 全体 |
+| [09-devlog.md](development/09-devlog.md) | **阶段开发日志**（各阶段改动、验收实证与技术债接力） | 全体 |
 | **测试文档** ||
 | [01-test-strategy.md](testing/01-test-strategy.md) | 测试策略总纲、分层、Mock 上游方案、覆盖门禁 | 全体 |
 | [02-unit-tests.md](testing/02-unit-tests.md) | 分模块单元测试用例清单（给定 ID，可执行） | 开发 |
@@ -33,7 +35,9 @@
 
 ## 快速导航
 
-- 想理解系统怎么跑 → `development/01`
+- 新接手 / 速览现行架构与模块地图 → `development/08-current-architecture-guide.md`
+- 看近期阶段改动、验收与待办 → `development/09-devlog.md` + `../.codex-memory/`
+- 想理解建仓设计蓝图 → `development/01`
 - 要写某个模块 → 先看 `development/02` 找到移植来源，再对照 `testing/02` 的用例清单写测试
 - 碰到上游协议问题 → `development/05`
 - 加密/封包互通问题 → `development/03` + `testing/03`

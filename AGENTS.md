@@ -1,6 +1,10 @@
 # AGENTS.md · zcode2api（zcode-hub）Agent 工作约定
 
-面向在本仓工作的 AI agent / 贡献者。详细开发指南在 `docs/development/06-dev-guide.md`。
+面向在本仓工作的 AI agent / 贡献者。**新会话优先阅读**：
+- 现行系统架构与全模块地图：[docs/development/08-current-architecture-guide.md](docs/development/08-current-architecture-guide.md)
+- 阶段开发日志与技术债：[docs/development/09-devlog.md](docs/development/09-devlog.md)
+- 跨会话连续性状态：[.codex-memory/project-state.md](.codex-memory/project-state.md)（含 `session-log.md`、`decisions.md`、`todo.md`）
+- 早期建仓开发约定见 `docs/development/06-dev-guide.md`。
 
 ## 项目一句话
 
