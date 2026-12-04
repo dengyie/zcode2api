@@ -152,13 +152,15 @@ def extract_plans_from_marketing_deliveries(deliveries: list) -> list[dict]:
     plans: list[dict] = []
     seen_ids: set[str] = set()
 
-    def _scan(obj: object) -> None:
+    def _scan(obj: object, campaign_id: str) -> None:
         if isinstance(obj, dict):
             # 1. 优先提取挂在 args 里的完整 zcode_plan
             zp = obj.get("zcode_plan") or obj.get("zcodePlan")
             if isinstance(zp, dict):
                 parsed = parse_plan(zp)
                 if parsed:
+                    if campaign_id:
+                        parsed["campaign_id"] = campaign_id
                     pid = parsed["plan_id"]
                     existing = next((p for p in plans if p["plan_id"] == pid), None)
                     if existing is not None:
@@ -172,30 +174,41 @@ def extract_plans_from_marketing_deliveries(deliveries: list) -> list[dict]:
                 args = action.get("args") or {}
                 pid = str(args.get("plan_id") or args.get("planId") or "").strip()
                 if pid and pid not in seen_ids:
-                    plans.append({
+                    entry = {
                         "plan_id": pid,
                         "name": pid,
                         "description": "活动投放套餐",
                         "priority": 100,
                         "grants": [],
-                    })
+                    }
+                    if campaign_id:
+                        entry["campaign_id"] = campaign_id
+                    plans.append(entry)
                     seen_ids.add(pid)
             for v in obj.values():
-                _scan(v)
+                _scan(v, campaign_id)
         elif isinstance(obj, list):
             for item in obj:
-                _scan(item)
+                _scan(item, campaign_id)
 
     for delivery in deliveries or []:
-        _scan(delivery)
+        cid = ""
+        if isinstance(delivery, dict):
+            cid = str(delivery.get("campaign_id") or delivery.get("campaignId") or "").strip()
+        _scan(delivery, cid)
 
     return plans
 
 
-async def fetch_marketing_touch_plans(account: Account) -> list[dict]:
+async def fetch_marketing_touch_plans(
+    account: Account,
+    *,
+    raise_on_egress: bool = False,
+) -> list[dict]:
     """拉取 marketing/touch 接口下发的活动套餐（2026-11 官方实证）。
 
-    失败时仅记录并返回空列表，不阻断主流程。
+    默认失败时仅记录并返回空列表；若 raise_on_egress=True 且失败为出口网络
+    故障（ClaimError.egress_failure=True），则向上抛出供上层触发出口换绑重探。
     """
     from .quota import _auth_headers
 
@@ -205,6 +218,11 @@ async def fetch_marketing_touch_plans(account: Account) -> list[dict]:
             headers=_auth_headers(account),
             params={"seq": "0"},
         )
+    except ClaimError as err:
+        if raise_on_egress and err.egress_failure:
+            raise
+        logs.info("claim", f"账号 {account.name} marketing/touch 查询跳过（{err}）")
+        return []
     except Exception as err:
         logs.info("claim", f"账号 {account.name} marketing/touch 查询跳过（{err}）")
         return []
@@ -214,6 +232,31 @@ async def fetch_marketing_touch_plans(account: Account) -> list[dict]:
         return []
     deliveries = (body.get("data") or {}).get("deliveries") or []
     return extract_plans_from_marketing_deliveries(deliveries)
+
+
+async def report_marketing_touch_action(
+    account: Account,
+    campaign_id: str,
+    action_type: str = "confirm",
+) -> bool:
+    """Best-effort 回传 marketing/touch 确认动作（ZCode 4.1.2 实证）。"""
+    cid = (campaign_id or "").strip()
+    if not cid:
+        return False
+    from .quota import _auth_headers
+
+    try:
+        body = await _billing_request(
+            account,
+            "POST",
+            settings.ZCODE_MARKETING_TOUCH_ACTION_URL,
+            headers=_auth_headers(account),
+            json={"campaign_id": cid, "action_type": action_type},
+        )
+        return _business_code(body) == 0
+    except Exception as err:  # noqa: BLE001 - best-effort 不阻断已成功的领取
+        logs.info("claim", f"账号 {account.name} marketing/touch/action 回传跳过（{err}）")
+        return False
 
 
 async def _billing_request(account: Account, method: str, path: str, **kwargs) -> dict:
@@ -325,7 +368,8 @@ async def report_activation_events(account: Account) -> str | None:
     for element in constants.ACTIVATION_ELEMENTS:
         try:
             await post_activation_event(profile, user_id, element,
-                                        proxy=egress.account_proxy(account))
+                                        proxy=egress.account_proxy(account),
+                                        jwt_token=account.jwt_token)
         except (httpx.HTTPError, RuntimeError) as err:
             return _activation_err_text(element, err)
     return None
@@ -458,6 +502,9 @@ async def _auto_claim_all_plans_locked(account: Account, *,
                              "ok": True, **result})
             logs.ok("claim", f"账号 {account.name} 自动领取成功: "
                              f"{result.get('plan_name') or plan['plan_id']}")
+            campaign_id = str(plan.get("campaign_id") or "").strip()
+            if campaign_id:
+                await report_marketing_touch_action(account, campaign_id, "confirm")
         except ClaimError as err:
             if err.code == 1003:
                 # 「已经领取过」= 幂等成功：上游投放会重复列出同一 plan，
@@ -525,13 +572,19 @@ async def preview_plans(account: Account) -> list[dict]:
     plans = [parsed for parsed in (parse_plan(p) for p in raw_plans) if parsed]
 
     # 合并 marketing/touch 活动投放通道（官方客户端实证：活动套餐由此下发）
+    # 若 /billing/preview 为空且 marketing/touch 遇到出口网络故障，必须向上抛
+    # ClaimError(egress_failure=True)，否则会被吞成 [] 而漏触发换绑重试（2026-12-04 根修）。
     try:
-        marketing_plans = await fetch_marketing_touch_plans(account)
+        marketing_plans = await fetch_marketing_touch_plans(
+            account, raise_on_egress=not plans,
+        )
         seen_ids = {p["plan_id"] for p in plans}
         for mp in marketing_plans:
             if mp["plan_id"] not in seen_ids:
                 plans.append(mp)
                 seen_ids.add(mp["plan_id"])
+    except ClaimError:
+        raise
     except Exception as err:
         logs.warn("claim", f"账号 {account.name} marketing/touch 套餐合并异常: {err}")
 

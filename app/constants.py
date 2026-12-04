@@ -95,6 +95,9 @@ ELECTRON_MANIFEST_URL = f"{ZCODE_ORIGIN}{ELECTRON_MANIFEST_PATH}?platform=darwin
 # action.type="claim_zcode_plan" 及 args.zcode_plan。
 MARKETING_TOUCH_PATH = "/api/v1/marketing/touch"
 MARKETING_TOUCH_URL = f"{ZCODE_ORIGIN}{MARKETING_TOUCH_PATH}"
+# 2026-12-04 ZCode 4.1.2 createMarketingTouchService 逆向实证：弹窗/横幅领取后确认回调
+MARKETING_TOUCH_ACTION_PATH = "/api/v1/marketing/touch/action"
+MARKETING_TOUCH_ACTION_URL = f"{ZCODE_ORIGIN}{MARKETING_TOUCH_ACTION_PATH}"
 
 # ── billing 族版本 / 激活上报（zcode-switch v1.5.4 实证，2026-09-06 移植）─────
 # billing 族（preview/claim/balance/current/usage/configs/event）用官方桌面端
@@ -230,6 +233,25 @@ def client_app_version() -> str:
 def billing_app_version() -> str:
     """billing/claim 通道版本唯一真相源（version_tracker 运行期可直接重赋）。"""
     return BILLING_APP_VERSION
+
+
+def billing_source_headers(profile) -> dict[str, str]:
+    """ZCode 客户端标准来源头（createTelemetryCore / billing 族共用，2026-12-04 对齐 4.1.2）。"""
+    ver = billing_app_version()
+    return {
+        "Content-Type": "application/json",
+        "User-Agent": f"ZCode/{ver}",
+        "HTTP-Referer": BILLING_REFERER,
+        "X-Title": BILLING_TITLE,
+        "X-ZCode-App-Version": ver,
+        "X-Platform": profile.platform_full,
+        "X-Release-Channel": BILLING_RELEASE_CHANNEL,
+        "X-Client-Language": profile.language,
+        "X-Client-Timezone": profile.timezone,
+        "X-Os-Category": profile.os_category,
+        "X-Os-Version": profile.os_version,
+        "X-Device-Mid": profile.device_mid,
+    }
 
 
 def set_active_version(new_version: str) -> str:

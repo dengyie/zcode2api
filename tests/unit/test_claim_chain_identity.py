@@ -121,17 +121,27 @@ class TestCaptchaFetchConfigIdentity:
 class TestTelemetryIdentity:
     @pytest.mark.asyncio
     async def test_event_report_ua_official_shape(self, monkeypatch):
-        """event/report（激活上报，领取资格信号）必须带 ZCode/<billing 版> UA。"""
+        """event/report（激活上报，领取资格信号）对齐 ZCode 4.1.2 createTelemetryCore：
+        带完整来源头、Authorization（登录态）以及 ui_mode="code"。
+        """
         from app import telemetry
         from app.fingerprint import random_profile
 
+        profile = random_profile()
         captured = _capture_client(monkeypatch, None)
-        await telemetry.post_activation_event(random_profile(), "u-1", "app_launch",
-                                              proxy="http://127.0.0.1:9")
+        await telemetry.post_activation_event(profile, "u-1", "app_launch",
+                                              proxy="http://127.0.0.1:9",
+                                              jwt_token="jwt.tok.sig")
         method, url, headers, body = captured[0]
+        assert method == "POST"
         assert "event/report" in url
         assert headers.get("user-agent") == f"ZCode/{constants.BILLING_APP_VERSION}"
+        assert headers.get("x-zcode-app-version") == constants.BILLING_APP_VERSION
+        assert headers.get("x-device-mid") == profile.device_mid
+        assert headers.get("x-platform") == profile.platform_full
+        assert headers.get("authorization") == "Bearer jwt.tok.sig"
         assert body["app_version"] == constants.BILLING_APP_VERSION  # 与 UA 同源
+        assert body["event_extra_detail"] == {"ui_mode": "code"}
 
     @pytest.mark.asyncio
     async def test_event_report_ua_follows_runtime_version_bump(self, monkeypatch):
@@ -143,6 +153,8 @@ class TestTelemetryIdentity:
         await telemetry.post_activation_event(random_profile(), "u-1", "app_daily_active",
                                               proxy="http://127.0.0.1:9")
         assert captured[0][2].get("user-agent") == "ZCode/3.20.1"
+        assert "authorization" not in captured[0][2]
+        assert captured[0][3]["event_extra_detail"] == {"ui_mode": "code"}
 
 
 class TestManifestIdentity:

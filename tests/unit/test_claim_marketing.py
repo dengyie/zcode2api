@@ -46,6 +46,7 @@ def test_extract_plans_from_marketing_banner_zcode_plan():
     assert p["plan_id"] == "zcode-v3-start-plan-1103"
     assert p["name"] == "ZCODE GLOBAL BUILD"
     assert p["priority"] == 111
+    assert p["campaign_id"] == "2101141259813175296"
     assert len(p["grants"]) == 1
     assert p["grants"][0]["name"] == "GLM-5.3-Flash"
     assert p["grants"][0]["units"] == 300_000_000.0
@@ -67,6 +68,7 @@ def test_extract_plans_from_button_fallback():
     assert len(plans) == 1
     assert plans[0]["plan_id"] == "zcode-v3-start-plan-1104"
     assert plans[0]["name"] == "zcode-v3-start-plan-1104"
+    assert plans[0]["campaign_id"] == "c2"
 
 
 def test_extract_plans_deduplicates_and_ignores_noise():

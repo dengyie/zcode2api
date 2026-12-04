@@ -61,21 +61,8 @@ def _auth_headers(account: Account) -> dict:
     from .fingerprint import profile_for
 
     profile = profile_for(account)
-    headers = {
-        "Content-Type": "application/json",
-        "User-Agent": f"ZCode/{constants.billing_app_version()}",
-        "HTTP-Referer": constants.BILLING_REFERER,
-        "X-Title": constants.BILLING_TITLE,
-        "X-ZCode-App-Version": constants.billing_app_version(),
-        "X-Platform": profile.platform_full,
-        "X-Release-Channel": constants.BILLING_RELEASE_CHANNEL,
-        "X-Client-Language": profile.language,
-        "X-Client-Timezone": profile.timezone,
-        "X-Os-Category": profile.os_category,
-        "X-Os-Version": profile.os_version,
-        "X-Device-Mid": profile.device_mid,
-        "x-request-id": str(uuid.uuid4()),
-    }
+    headers = constants.billing_source_headers(profile)
+    headers["x-request-id"] = str(uuid.uuid4())
     if account.mode == "jwt" and account.jwt_token:
         headers["Authorization"] = f"Bearer {account.jwt_token}"
     elif account.api_key:

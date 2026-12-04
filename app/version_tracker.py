@@ -48,20 +48,54 @@ def _is_stable_version(ver: str) -> bool:
     return "-" not in str(ver or "") and "+" not in str(ver or "")
 
 
+_PROBE_STATE = {"transient": False}
+
+
+def _is_transient_probe_error(err: BaseException) -> bool:
+    """判定 billing 探针异常是否属于瞬态网络/出口故障而非上游拒绝。
+
+    2026-12-04 根修：_billing_request 把 httpx.ConnectError 包装成
+    ClaimError("上游网络错误: All connection attempts failed", egress_failure=True)，
+    原实现只检查 `"ConnectError" in str(err)` 会漏判并把出口断联误当「上游拒绝」
+    把 BILLING_APP_VERSION 回滚到 3.18.2。
+    """
+    seen: set[int] = set()
+    cur: BaseException | None = err
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if getattr(cur, "egress_failure", False) or isinstance(cur, httpx.TransportError):
+            return True
+        low = str(cur).lower()
+        if any(marker in low for marker in (
+            "connecterror",
+            "timed out",
+            "timeout",
+            "readerror",
+            "all connection attempts failed",
+            "connection refused",
+            "proxyerror",
+        )):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
 async def _billing_probe_ok() -> bool:
     """billing 跟版后的实弹验证（2026-11-21）：抬版本后打一次真实
     billing/preview 全链（激活上报 + preview + marketing/touch），不抛
     ClaimError 即通过——探针失败说明新版 billing 链劣化（1004/405/风控
     形态），调用方立即回滚基线并告警。
 
-    网络瞬态（ConnectError/超时）不算上游拒绝——只对「上游明确拒绝」
-    回滚，避免出口抖动误杀跟版。探针号取 active 且 allows_billing 的
+    网络瞬态（egress_failure/TransportError/连接超时）不算上游拒绝——
+    只对「上游明确拒绝」回滚，避免出口抖动误杀跟版；且瞬态通过不落库
+    验证版，待真实探针通过后再固化。探针号取 active 且 allows_billing 的
     第一个号；无号可探 = 视为通过（没有实弹面就不阻塞跟版）。
     """
     from .claim import preview_plans
     from .models import Status
     from .store import store
 
+    _PROBE_STATE["transient"] = False
     candidate = None
     for items in store._accounts.values():
         # 只取本组最早创建的合格号：min O(n) 替代全量 sorted O(n log n)
@@ -80,8 +114,8 @@ async def _billing_probe_ok() -> bool:
         return True
     except Exception as err:  # noqa: BLE001
         msg = str(err)
-        transient = ("ConnectError" in msg or "timed out" in msg.lower()
-                     or "timeout" in msg.lower() or "ReadError" in msg)
+        transient = _is_transient_probe_error(err)
+        _PROBE_STATE["transient"] = transient
         logs.warn("version",
                   f"billing 跟版探针 v{constants.BILLING_APP_VERSION} 失败"
                   f"（{'瞬态网络' if transient else '上游拒绝'}）: {msg[:120]}")
@@ -356,6 +390,7 @@ class VersionTracker:
             )
             # 实弹验证回路（2026-11-21）：跟版后立即探针，上游拒绝即回滚基线
             # ——kill-switch 的人工止血自动化，坏版本不会静默撑到领取全灭。
+            _PROBE_STATE["transient"] = False
             if not await _billing_probe_ok():
                 constants.BILLING_APP_VERSION = prev_billing
                 billing_updated = False
@@ -365,11 +400,8 @@ class VersionTracker:
                     "（人工介入：核对上游 billing 链变化，或 env "
                     "ZCODE_BILLING_APP_VERSION 钉其他版本）",
                 )
-            else:
-                # 探针通过才落库「验证版」（2.7.93 P2 根修）：zcode_latest_version
-                # 是「官方最新」的事实记录，与「本服务验证可用」是两回事——此前
-                # 恢复链路读 latest，探针拒绝的坏版本会在重启后被无探针复活，
-                # 且下一轮轮询 has_new=False 永不重探，坏版本持久到人工介入。
+            elif not _PROBE_STATE["transient"]:
+                # 探针实际通过（非网络瞬态跳过）才落库「验证版」（2.7.93 P2 根修）
                 store.set_setting("zcode_billing_active_version", info.version)
             updated = billing_updated
         if has_new:

@@ -482,3 +482,65 @@ def test_preview_network_failure_triggers_rebalance_and_reprobe(monkeypatch, tp_
     outcomes = asyncio.run(auto_claim_all_plans(acc))
     assert calls == {"preview": 2, "rebalance": 1, "claim": 1}
     assert any(o["ok"] for o in outcomes)
+
+
+def test_marketing_touch_egress_propagates_when_preview_empty_only(monkeypatch, tp_mode):
+    """2026-12-04 根修：/billing/preview 返回空而 marketing/touch 遇出口故障时，
+    preview_plans 必须向上抛 ClaimError(egress_failure=True) 以触发换绑重探；
+    若 /billing/preview 已有常规套餐，则不因 touch 故障阻断已拿到的套餐。
+    """
+    acc = _account()
+
+    async def fake_billing_empty_preview(account, method, path, **kwargs):
+        if path == "/billing/preview":
+            return {"code": 0, "data": {"plans": []}}
+        raise ClaimError("上游网络错误: All connection attempts failed", egress_failure=True)
+
+    monkeypatch.setattr(claim, "_billing_request", fake_billing_empty_preview)
+    with pytest.raises(ClaimError) as exc_info:
+        asyncio.run(claim.preview_plans(acc))
+    assert exc_info.value.egress_failure is True
+
+    # 对照：/billing/preview 已有套餐时，touch 网络故障只记录不阻断
+    async def fake_billing_with_plan(account, method, path, **kwargs):
+        if path == "/billing/preview":
+            return {"code": 0, "data": {"plans": [{"plan_id": "regular-1", "name": "R", "priority": 1}]}}
+        raise ClaimError("上游网络错误: All connection attempts failed", egress_failure=True)
+
+    monkeypatch.setattr(claim, "_billing_request", fake_billing_with_plan)
+    plans = asyncio.run(claim.preview_plans(acc))
+    assert [p["plan_id"] for p in plans] == ["regular-1"]
+
+
+def test_marketing_touch_confirm_sent_after_claim_best_effort(monkeypatch, tp_mode):
+    """领取成功且携带 campaign_id 时发送 marketing/touch/action confirm（best-effort）。"""
+    from app.claim import auto_claim_all_plans
+
+    acc = _account()
+    posted: list[tuple[str, str, dict]] = []
+
+    async def fake_preview(account):
+        return [{
+            "plan_id": "zcode-v3-start-plan-1204",
+            "name": "ZCODE WEEKEND BUILD",
+            "priority": 100,
+            "grants": [],
+            "campaign_id": "cmp-1204",
+        }]
+
+    async def fake_claim(account, plan_id=None):
+        return {"plan_id": plan_id, "plan_name": "ZCODE WEEKEND BUILD"}
+
+    async def fake_billing(account, method, path, **kwargs):
+        posted.append((method, path, kwargs.get("json") or {}))
+        raise RuntimeError("confirm 瞬态失败不应拖垮已成功领取")
+
+    monkeypatch.setattr(claim, "preview_plans", fake_preview)
+    monkeypatch.setattr(claim, "claim", fake_claim)
+    monkeypatch.setattr(claim, "_billing_request", fake_billing)
+    monkeypatch.setattr(claim, "_ACTIVATION_REPORTED", {acc.id: claim._today_key()}, raising=False)
+
+    outcomes = asyncio.run(auto_claim_all_plans(acc))
+    assert len(outcomes) == 1 and outcomes[0]["ok"] is True
+    assert posted == [("POST", settings.ZCODE_MARKETING_TOUCH_ACTION_URL,
+                       {"campaign_id": "cmp-1204", "action_type": "confirm"})]

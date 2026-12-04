@@ -172,10 +172,12 @@ class TestClaim:
         assert names == ["app_launch", "app_daily_active"]
         _h, body = events[0]
         body = _json.loads(body)
-        # user_id 来自 JWT payload（GOOD_JWT sub="a" 兜底）；无 Authorization 头
+        # user_id 来自 JWT payload（GOOD_JWT sub="a" 兜底）；2026-12-04 ZCode 4.1.2
+        # createTelemetryCore 实证：登录态上报附带 Bearer JWT 与 ui_mode="code"。
         assert body["user_id"] == "a"
         assert body["app_version"] == constants.BILLING_APP_VERSION
         assert body["device_mid"]
+        assert body["event_extra_detail"] == {"ui_mode": "code"}
         # 指纹档案（2026-09-07）：事件字段按账号指纹出值，与 billing 头同源
         from app.fingerprint import profile_for
 
@@ -185,7 +187,7 @@ class TestClaim:
         assert body["device_os_category"] == profile.os_category
         assert body["client_timezone"] == profile.timezone
         assert body["event_region"] == "app" and body["event_type"] == "view"
-        assert events[0][0].get("authorization") is None
+        assert events[0][0].get("authorization") == f"Bearer {_acc.jwt_token}"
 
     async def test_billing_headers_aligned_on_preview(self, claim_env):
         """billing 请求头对齐 zcode-switch 实证形态（版本/标题/渠道/追踪头）。"""

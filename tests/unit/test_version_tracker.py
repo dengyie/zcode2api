@@ -449,6 +449,42 @@ async def test_probe_transient_network_error_does_not_rollback(fresh_app, monkey
 
 
 @pytest.mark.asyncio
+async def test_probe_egress_failure_not_misclassified_as_reject(fresh_app, monkeypatch):
+    """2026-12-04 根修：_billing_request 包装 ConnectError 后文案为
+    "上游网络错误: All connection attempts failed"（不含 ConnectError 字样），
+    必须凭 egress_failure=True / 原因链归类为瞬态网络，不回滚且不提前落库验证版。
+    """
+    import httpx
+
+    from app import version_tracker as vt
+    from app.claim import ClaimError
+
+    fresh_app.set_setting("auto_sync_client_version", "false")
+    _add_billing_account(fresh_app, "probe-egress-down")
+    tracker = vt.VersionTracker()
+    billing_orig = constants.BILLING_APP_VERSION
+    try:
+        mock_info = VersionInfo(version="4.1.2", release_name="v4.1.2")
+        monkeypatch.setattr(tracker, "fetch_remote_manifest", AsyncMock(return_value=mock_info))
+        wrapped = ClaimError("上游网络错误: All connection attempts failed", egress_failure=True)
+        wrapped.__cause__ = httpx.ConnectError("All connection attempts failed")
+        monkeypatch.setattr("app.claim.preview_plans", AsyncMock(side_effect=wrapped))
+
+        res = await tracker.check_and_sync()
+        assert res["billing_updated"] is True
+        assert constants.BILLING_APP_VERSION == "4.1.2"
+        # 瞬态失败虽不回滚，但未实际打通前不固化 zcode_billing_active_version
+        assert fresh_app.get_setting("zcode_billing_active_version") is None
+
+        # 对照：真实上游业务拒绝（如 1004/403 非瞬态）仍触发回滚
+        monkeypatch.setattr("app.claim.preview_plans",
+                            AsyncMock(side_effect=ClaimError("不符合领取条件", code=1004)))
+        assert await vt._billing_probe_ok() is False
+    finally:
+        constants.BILLING_APP_VERSION = billing_orig
+
+
+@pytest.mark.asyncio
 async def test_probe_skipped_when_no_candidate(fresh_app):
     """无 active 可探号 → 视为通过（没有实弹面就不阻塞跟版）。"""
     from app import version_tracker as vt

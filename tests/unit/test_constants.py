@@ -20,6 +20,8 @@ def test_messages_urls():
 def test_billing_base():
     assert constants.BILLING_BASE == "https://zcode.z.ai/api/v1/zcode-plan"
     assert constants.MARKETING_TOUCH_URL == "https://zcode.z.ai/api/v1/marketing/touch"
+    assert constants.MARKETING_TOUCH_ACTION_PATH == "/api/v1/marketing/touch/action"
+    assert constants.MARKETING_TOUCH_ACTION_URL == "https://zcode.z.ai/api/v1/marketing/touch/action"
     assert constants.ELECTRON_MANIFEST_URL == "https://zcode.z.ai/api/v1/releases/electron/manifest?platform=darwin-aarch64&channel=1"
 
 
@@ -168,6 +170,8 @@ def test_settings_upstream_defaults_from_constants():
     assert settings.UPSTREAM["zai_fallback"] == constants.MESSAGES_URLS["zai_fallback"]
     assert settings.UPSTREAM["bigmodel"] == constants.MESSAGES_URLS["bigmodel"]
     assert settings.ZCODE_BILLING_BASE == constants.BILLING_BASE
+    assert settings.ZCODE_MARKETING_TOUCH_URL == constants.MARKETING_TOUCH_URL
+    assert settings.ZCODE_MARKETING_TOUCH_ACTION_URL == constants.MARKETING_TOUCH_ACTION_URL
     # 跨 provider 降级顺序默认 zai → bigmodel（Magpie 模式）
     assert settings.PROVIDER_FALLBACK_ORDER == ("zai", "bigmodel")
 

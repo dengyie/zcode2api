@@ -28,8 +28,14 @@ _ATTEMPTS = 3
 _RETRY_LOG_TAG = "claim"
 
 
+_ACTIVATION_EXTRA_DETAIL_ELEMENTS = frozenset(constants.ACTIVATION_ELEMENTS)
+
+
 def build_activation_event_body(element: str, profile, user_id: str) -> dict:
-    """激活事件体（官方 sendReport 字段集固定为这 16 个）。"""
+    """激活事件体（ZCode 4.1.2 createTelemetryCore sendReport 16 字段）。"""
+    # 2026-12-04 ZCode 4.1.2 app.asar 实证：app_launch / app_daily_active
+    # 均携带 event_extra_detail: {"ui_mode": "code"}。
+    extra_detail = {"ui_mode": "code"} if element in _ACTIVATION_EXTRA_DETAIL_ELEMENTS else {}
     return {
         "event_id": str(uuid.uuid4()),
         "client_timezone": profile.timezone,
@@ -38,7 +44,7 @@ def build_activation_event_body(element: str, profile, user_id: str) -> dict:
         "event_region": "app",
         "event_type": "view",
         "event_text": "",
-        "event_extra_detail": {},
+        "event_extra_detail": extra_detail,
         "user_id": user_id,
         "screen_resolution": profile.screen,
         "app_version": constants.BILLING_APP_VERSION,
@@ -60,10 +66,20 @@ def business_code(body) -> int:
         return -1
 
 
+def _event_headers(profile, jwt_token: str | None = None) -> dict[str, str]:
+    """构造与 ZCode 4.1.2 createTelemetryCore 一致的 event/report 请求头。"""
+    headers = constants.billing_source_headers(profile)
+    token = (jwt_token or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
 async def post_activation_event(profile, user_id: str, element: str,
                                 timeout: float = _TIMEOUT,
-                                proxy: str | None = None) -> None:
-    """单条激活事件上报（无 Authorization，官方端点不校验登录态）。
+                                proxy: str | None = None,
+                                jwt_token: str | None = None) -> None:
+    """单条激活事件上报（登录态时附带 Bearer JWT，与 ZCode 4.1.2 对齐）。
 
     HTTP >= 400 或业务码非 0 抛 RuntimeError，文案含定位信息（"HTTP 500" /
     "业务码异常"）；httpx.HTTPError 重试 3 次（2s/4s 阶梯）后原样上抛 ——
@@ -86,13 +102,7 @@ async def post_activation_event(profile, user_id: str, element: str,
             try:
                 res = await client.post(
                     settings.ZCODE_EVENT_REPORT_URL,
-                    # 官方桌面端形态 UA（2026-11-21 claim 链一致性迭代）：
-                    # 激活上报是活动投放资格信号，缺省 httpx 默认 UA
-                    # （python-httpx/x.y）在 event/report 侧同样自报
-                    # 非官方身份——与 build_activation_event_body 的
-                    # app_version 字段（BILLING_APP_VERSION）同源对齐。
-                    headers={"User-Agent": f"ZCode/{constants.BILLING_APP_VERSION}",
-                             "Content-Type": "application/json"},
+                    headers=_event_headers(profile, jwt_token),
                     json=build_activation_event_body(element, profile, user_id))
                 break
             except httpx.TransportError as err:
