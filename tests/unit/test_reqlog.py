@@ -365,13 +365,16 @@ class TestPersistence:
         assert [e["req_id"] for e in lines] == ["fl2"]
 
 
-def test_hourly_buckets_aggregate():
+def test_hourly_buckets_aggregate(monkeypatch):
     """2.7.71 监控增强：逐小时桶（请求数/成败/p95/模型分布），在飞计入 inflight_now。"""
     from app import reqlog
 
     reqlog._entries.clear()
     reqlog._inflight.clear()
-    now = time.time()
+    # 2026-12-05 CI 回归：夹具与 hourly() 共用固定的小时中点时钟，
+    # 避免整点后 30s 内 now - 30 跨入上一小时（devlog 技术债 #1）。
+    now = 1_796_459_400.0
+    monkeypatch.setattr(reqlog.time, "time", lambda: now)
     cur_h = int(now // 3600)
     h0 = cur_h * 3600
 
@@ -405,13 +408,15 @@ def test_hourly_buckets_aggregate():
     reqlog._inflight.clear()
 
 
-def test_hourly_peak_concurrency_cross_hour_isolation():
+def test_hourly_peak_concurrency_cross_hour_isolation(monkeypatch):
     """2.7.71 修正回归：峰值并发逐桶裁剪——上一小时的请求不得污染本小时峰值。"""
     from app import reqlog
 
     reqlog._entries.clear()
     reqlog._inflight.clear()
-    now = time.time()
+    # 2026-12-05 CI 回归：夹具与 hourly() 共用固定的小时中点时钟，同上。
+    now = 1_796_459_400.0
+    monkeypatch.setattr(reqlog.time, "time", lambda: now)
     cur_h0 = int(now // 3600) * 3600
 
     def entry(i, ts, ok, t_total, model="GLM-5.3-Flash"):
