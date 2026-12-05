@@ -371,7 +371,9 @@ def test_hourly_buckets_aggregate():
 
     reqlog._entries.clear()
     reqlog._inflight.clear()
-    now = time.time()
+    # 2026-12-05 CI 修复：固定基准时间到小时中点。真实 now 落在 :00:00–:00:29 时，
+    # now - 30 会跨入上一小时桶导致 reqs 3 != 4 偶发失败（见 devlog 技术债 #1）。
+    now = (int(time.time() // 3600) + 1) * 3600 + 1800  # 下一整点 + 30min
     cur_h = int(now // 3600)
     h0 = cur_h * 3600
 
@@ -411,7 +413,9 @@ def test_hourly_peak_concurrency_cross_hour_isolation():
 
     reqlog._entries.clear()
     reqlog._inflight.clear()
-    now = time.time()
+    # 2026-12-05 CI 修复：与 test_hourly_buckets_aggregate 同口径——真实 now 落在
+    # :00:00–:00:29 时 now - 5 已属上一小时，本小时桶缺席导致 KeyError 偶发失败。
+    now = (int(time.time() // 3600) + 1) * 3600 + 1800  # 下一整点 + 30min
     cur_h0 = int(now // 3600) * 3600
 
     def entry(i, ts, ok, t_total, model="GLM-5.3-Flash"):
