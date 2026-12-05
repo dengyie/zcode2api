@@ -72,7 +72,11 @@ case "$JUMP" in
 esac
 
 echo "→ 打包同步 app/ → $HOST:$DST_APP/app（备份=/data/zcode-hub/backups/$TS/）"
-tar czf - --exclude='__pycache__' --exclude='data' --exclude='statics' -C "$(dirname "$SRC")" app \
+# COPYFILE_DISABLE + --no-xattrs：不带 macOS 的 ._ AppleDouble 与 xattr 头
+# （口径对齐 deploy-captcha-solver.sh）。macOS tar 默认把扩展属性写进 pax
+# 头并在解包时落成 ._<name> 旁路文件——app/ 与 captcha_node/ 会被污染出
+# 一批线上不存在的垃圾文件，sha256 漂移守卫也会因多出来的成员误报。
+COPYFILE_DISABLE=1 tar --no-xattrs -czf - --exclude='__pycache__' --exclude='data' --exclude='statics' -C "$(dirname "$SRC")" app \
   | R "cat > /tmp/zcode-hub-app-$TS.tgz"
 
 R "
@@ -97,7 +101,7 @@ for f in $NODE_FILES; do
   [ -f "$SRC_NODE/$f" ] || { echo "✗ captcha_node 缺文件 $f" >&2; exit 1; }
   printf 'captcha_node/%s\n' "$f" >> "$NODE_LIST"
 done
-tar czf - -C "$(dirname "$SRC_NODE")" -T "$NODE_LIST" | R "cat > /tmp/zcode-hub-node-$TS.tgz"
+COPYFILE_DISABLE=1 tar --no-xattrs -czf - -C "$(dirname "$SRC_NODE")" -T "$NODE_LIST" | R "cat > /tmp/zcode-hub-node-$TS.tgz"
 
 # 远端：先备份旧文件（回滚用），再逐个「写 .new → mv」原子替换。
 R "
