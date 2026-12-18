@@ -983,6 +983,21 @@ def _key_no_balance_cooling(account_id: str, now: float | None = None) -> bool:
     return True
 
 
+def _spawn_bg_refresh(accounts: list[Account]) -> None:
+    """pool_hold 证据链补查的有界派发：同时在飞的 _safe_refresh 封顶
+    GATE_POOL_PROBE_CONCURRENCY，其余排队（2026-12-01 生产实证：全池 324 号 stale
+    时同秒各起一个 fetch_quota client，出口全死 → 20s 后 966 条 billing 连接
+    齐超时；每号 ~1.5MB 堆不随 close 归还，RSS 一分钟 121→601MB）。"""
+    sem = asyncio.Semaphore(settings.GATE_POOL_PROBE_CONCURRENCY)
+
+    async def _one(account: Account) -> None:
+        async with sem:
+            await _safe_refresh(account)
+
+    for account in accounts:
+        _spawn_bg(_one(account))
+
+
 def _note_pool_exhausted(trigger: Account | None = None) -> None:
     """账号 Plan 通道判额度耗尽后，评估是否触发套餐窗口闸门（pool_hold）。
 
@@ -1023,12 +1038,14 @@ def _note_pool_exhausted(trigger: Account | None = None) -> None:
         # （线上实锤 22:49 刷新跑了但 verified_at 未动），首探立即、后续按
         # GATE_POOL_PROBE_MIN_SECONDS 每号限频，把 billing 轰炸压回 monitor 量级
         now = time.time()
+        probes: list[Account] = []
         for a in stale:
             last_probe = _pool_probe_last.get(a.id, 0.0)
             if now - last_probe < settings.GATE_POOL_PROBE_MIN_SECONDS:
                 continue
             _pool_probe_last[a.id] = now
-            _spawn_bg(_safe_refresh(a))
+            probes.append(a)
+        _spawn_bg_refresh(probes)
         return  # 不可判定 → 放行，让真实请求去定生死
     if any(v == 0.0 for v in verdicts):
         return  # 任一号当前可用 → 不拦（-1.0 = 枯竭但无未来窗口，照拦）
@@ -1039,13 +1056,15 @@ def _note_pool_exhausted(trigger: Account | None = None) -> None:
     # → 恢复死锁。到达本行 = 全池确认枯竭，对 EXHAUSTED 号做同款节流 spawn
     # （与 stale 共用 _pool_probe_last 限频），任何配置下恢复链都有兜底来源。
     now = time.time()
+    probes = []
     for a in accounts:
         if a.status == Status.EXHAUSTED and a.mode == "jwt" and a.allows_billing():
             last_probe = _pool_probe_last.get(a.id, 0.0)
             if now - last_probe < settings.GATE_POOL_PROBE_MIN_SECONDS:
                 continue
             _pool_probe_last[a.id] = now
-            _spawn_bg(_safe_refresh(a))
+            probes.append(a)
+    _spawn_bg_refresh(probes)
     future = [v for v in verdicts if v > 0]
     next_start = min(future) if future else -1.0
     now = time.time()

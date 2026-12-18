@@ -1041,6 +1041,50 @@ class TestPoolWindowGate:
         await asyncio.sleep(0)
         assert refreshed == [acc.id]  # 节流生效：窗口内不重发
 
+    async def test_stale_probe_fan_out_is_bounded(
+        self, gateway_client, fresh_app, monkeypatch
+    ):
+        """证据链补查并发封顶 GATE_POOL_PROBE_CONCURRENCY（2026-12-01 生产实证：全池
+        324 号 stale 同秒各起一个 fetch_quota client，出口全死 → RSS 一分钟
+        121→601MB）。退回无界 _spawn_bg(_safe_refresh(a)) 即 peak == 账号数。"""
+        import asyncio
+        import base64
+
+        from app.routes import gateway as gw
+        from tests.conftest import seed_account
+
+        cap = 2
+        monkeypatch.setattr(settings, "GATE_POOL_PROBE_CONCURRENCY", cap)
+        live = {"now": 0, "peak": 0, "done": 0}
+
+        async def _slow_refresh(account):
+            live["now"] += 1
+            live["peak"] = max(live["peak"], live["now"])
+            await asyncio.sleep(0.02)
+            live["now"] -= 1
+            live["done"] += 1
+
+        monkeypatch.setattr(gw, "_safe_refresh", _slow_refresh)
+        gw._pool_probe_last.clear()
+        for i in range(7):
+            sub = base64.urlsafe_b64encode(f'{{"sub":"cap{i}"}}'.encode()).decode().rstrip("=")
+            acc = seed_account(fresh_app, f"h.{sub}.sig", name=f"a-pw-cap{i}")
+            now = time.time()
+            acc.quota = {"GLM-5.3": {"total": 100, "used": 100, "remaining": 5,
+                                     "expires_at": now - 3600}}
+            acc.quota_verified_at = now - 7200  # 陈旧 → 全部进补查名单
+            acc.status = Status.EXHAUSTED
+            fresh_app.update_account(acc)
+
+        gw._note_pool_exhausted(trigger=None)
+        for _ in range(300):  # ≤3s
+            if live["done"] == 7:
+                break
+            await asyncio.sleep(0.01)
+        assert live["done"] == 7, "补查未在限时内探完全部账号"
+        assert live["peak"] == cap, \
+            f"在飞刷新数未封顶 GATE_POOL_PROBE_CONCURRENCY（peak={live['peak']}）"
+
 
 @pytest.mark.integration
 class TestPlanModelExhaust:
